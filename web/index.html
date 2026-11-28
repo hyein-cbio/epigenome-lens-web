@@ -1,0 +1,292 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>Epigenome Lens · AlphaGenome Query & Perturbation Studio</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="wrap masthead-inner">
+      <div class="brand-group">
+        <a class="brand" href="./" id="brand-link">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 28 28" width="24" height="24" fill="none">
+              <rect x="1.5" y="1.5" width="25" height="25" rx="7" stroke="currentColor" stroke-width="1.6" opacity="0.28"/>
+              <path d="M5.5 18.5C8.6 18.5 10.2 8.5 14 8.5C17.8 8.5 19.4 18.5 22.5 18.5" stroke="var(--ag2)" stroke-width="2.2" stroke-linecap="round"/>
+              <path d="M5.5 15.5C9.2 15.5 11.4 11.5 14 11.5C16.6 11.5 18.8 15.5 22.5 15.5" stroke="var(--ag1)" stroke-width="1.8" stroke-linecap="round" opacity="0.85"/>
+              <line x1="14" y1="5.5" x2="14" y2="22.5" stroke="var(--accent-hot)" stroke-width="1.4" stroke-dasharray="2 2"/>
+            </svg>
+          </span>
+          <span class="brand-text">
+            <span class="brand-name">Epigenome Lens</span>
+            <span class="brand-sub" id="brand-sub">AlphaGenome 2 Studio</span>
+          </span>
+        </a>
+      </div>
+
+      <div class="masthead-actions">
+        <button id="queue-drawer-btn" class="queue-quiet-btn" type="button" title="Backend live-query queue and rate-limit status">
+          <span class="queue-dot" id="queue-dot" aria-hidden="true"></span>
+          <span id="queue-pill-text">Queue: idle</span>
+        </button>
+        <span class="api-pill" id="api-status-pill" hidden>Checking…</span>
+        <div class="theme-picker" id="theme-picker">
+          <button id="theme-toggle" class="theme-trigger" type="button" aria-label="Theme: System" aria-haspopup="menu" aria-expanded="false" aria-controls="theme-menu">
+            <svg class="theme-icon icon-light" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="10" cy="10" r="3.4"/>
+              <path d="M10 2.6v1.6M10 15.8v1.6M2.6 10h1.6M15.8 10h1.6M4.8 4.8l1.2 1.2M14 14l1.2 1.2M15.2 4.8 14 6M6 14l-1.2 1.2"/>
+            </svg>
+            <svg class="theme-icon icon-dark" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M16.1 12.1A6.5 6.5 0 0 1 7.9 3.9a6.7 6.7 0 1 0 8.2 8.2Z"/>
+            </svg>
+            <svg class="theme-icon icon-system" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="2.8" y="3.6" width="14.4" height="9.8" rx="1.8"/>
+              <path d="M7.2 16.4h5.6M10 13.4v3"/>
+            </svg>
+          </button>
+          <div id="theme-menu" class="theme-menu" role="menu" aria-label="Color theme" hidden>
+            <button type="button" class="theme-option" role="menuitemradio" aria-checked="false" aria-label="Light theme" data-theme-choice="light">
+              <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="10" cy="10" r="3.4"/>
+                <path d="M10 2.6v1.6M10 15.8v1.6M2.6 10h1.6M15.8 10h1.6M4.8 4.8l1.2 1.2M14 14l1.2 1.2M15.2 4.8 14 6M6 14l-1.2 1.2"/>
+              </svg>
+            </button>
+            <button type="button" class="theme-option" role="menuitemradio" aria-checked="false" aria-label="Dark theme" data-theme-choice="dark">
+              <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M16.1 12.1A6.5 6.5 0 0 1 7.9 3.9a6.7 6.7 0 1 0 8.2 8.2Z"/>
+              </svg>
+            </button>
+            <button type="button" class="theme-option" role="menuitemradio" aria-checked="true" aria-label="System theme" data-theme-choice="system">
+              <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="2.8" y="3.6" width="14.4" height="9.8" rx="1.8"/>
+                <path d="M7.2 16.4h5.6M10 13.4v3"/>
+              </svg>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="wrap main-shell">
+    <!-- Command Query Studio -->
+    <section class="query-studio" id="query-studio" aria-labelledby="studio-title">
+      <div class="studio-hero" id="studio-hero">
+        <h1 id="studio-title">AlphaGenome Variant Studio</h1>
+        <p class="lede">
+          Query any GRCh38 SNV, locus, rsID, or gene across cell types.
+          <strong>AlphaGenome 2</strong> tracks appear first; <strong>AlphaGenome 1</strong> surfaces only on discrepancy.
+        </p>
+      </div>
+
+      <div class="panel query-card">
+        <form id="query-form" role="search">
+          <div class="search-row">
+            <select id="condition-select" class="condition-select" aria-label="Cell type or biosample condition">
+              <option value="EFO:0002067">K562</option>
+              <option value="EFO:0001187">HepG2</option>
+              <option value="EFO:0002784">GM12878</option>
+              <option value="EFO:0003042">H1-hESC</option>
+              <option value="EFO:0001086">A549</option>
+              <option value="EFO:0002791">HeLa-S3</option>
+              <option value="EFO:0001196">IMR-90</option>
+              <option value="EFO:0001203">MCF-7</option>
+              <option value="EFO:0002824">HCT116</option>
+              <option value="__custom__">Custom…</option>
+            </select>
+            <input id="custom-condition-input" class="mini-input condition-custom-input" type="text" placeholder="UBERON:0002107" spellcheck="false" autocomplete="off" aria-label="Custom ontology CURIE" hidden>
+            <div class="search-field-wrap">
+              <svg class="search-icon" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+                <circle cx="8.7" cy="8.7" r="5.6"/>
+                <path d="m13 13 4 4"/>
+              </svg>
+              <input id="query-input" type="search" placeholder="chr11:31806492 C>T, rs587783595, or gene (CFTR, GAA)…" autocomplete="off" spellcheck="false" aria-label="Query variant by GRCh38 locus, SNV, rsID, or gene">
+              <kbd class="kbd-hint" aria-hidden="true">/</kbd>
+              <button id="clear-input" class="clear-btn" type="button" aria-label="Clear query" hidden>×</button>
+              <div id="suggest-box" class="suggest-box" role="listbox" aria-label="Suggestions" hidden></div>
+            </div>
+            <button id="submit-btn" type="submit" class="primary-btn">Inspect</button>
+          </div>
+
+          <div class="query-subrow" id="query-subrow">
+            <div class="example-strip" id="example-strip" aria-label="Quick example queries"></div>
+            <label class="auto-live-toggle" title="Skip confirmation dialog on cache miss">
+              <input id="auto-live" type="checkbox">
+              <span>Auto-run on cache miss</span>
+            </label>
+          </div>
+          <span id="condition-curie-pill" hidden>EFO:0002067</span>
+          <span id="condition-scope-hint" hidden></span>
+        </form>
+      </div>
+
+      <!-- Backend Queue & Traffic Control Drawer -->
+      <section class="panel cache-drawer" id="queue-drawer" aria-label="Backend queue and rate-limit monitor" hidden>
+        <div class="drawer-head">
+          <div>
+            <h2>API Queue &amp; Traffic Control</h2>
+            <p class="hint" id="queue-drawer-summary">Single-flight coalescing, bounded worker queue, and per-IP rate limiting protect AlphaGenome quota.</p>
+          </div>
+          <div class="drawer-actions">
+            <button id="refresh-queue-btn" class="ghost-btn" type="button">Refresh</button>
+            <button id="close-queue-drawer" class="ghost-btn" type="button">Close</button>
+          </div>
+        </div>
+        <div class="policy-grid" id="queue-policy-grid"></div>
+        <div class="queue-jobs-wrap" id="queue-jobs-list"></div>
+      </section>
+    </section>
+
+    <!-- Status / Loading / Error / Prompts -->
+    <section id="feedback-area" aria-live="polite" hidden></section>
+
+    <!-- Main Result Workspace (AG2-First) -->
+    <section id="workspace" hidden>
+      <!-- Variant Telemetry Header -->
+      <article class="panel telemetry-banner" id="telemetry-banner"></article>
+
+      <!-- Section 0: AG2 200 bp Variant Summary -->
+      <section class="panel workspace-section summary-section" id="ag2-summary-section" aria-labelledby="ag2-summary-heading">
+        <div class="section-head">
+          <div>
+            <p class="section-kicker" id="ag2-summary-eyebrow">AG2 · K562 (EFO:0002067) · 200 BP VARIANT BIN</p>
+            <h2 id="ag2-summary-heading">Predicted Variant Impact</h2>
+          </div>
+          <div class="summary-head-badges">
+            <span class="badge ag2 num" id="ag2-summary-bin-badge">200 bp bin</span>
+            <span class="badge" id="ag2-summary-channel-badge">Observed (11)</span>
+          </div>
+        </div>
+        <p class="summary-callout" id="ag2-summary-callout"></p>
+        <div class="ag2-summary-grid" id="ag2-summary-cards"></div>
+        <p class="summary-footnote" id="ag2-selection-rule">
+          Top 3 observed channels ranked by |ALT − REF| in the 200 bp variant bin. In silico prediction — not experimentally measured in ALT.
+        </p>
+      </section>
+
+      <!-- Section 1: AG2 Epigenomic Track Perturbations (Evidence Browser) -->
+      <section class="panel workspace-section" id="ag2-tracks-section" aria-labelledby="ag2-tracks-heading">
+        <div class="section-head">
+          <div>
+            <p class="section-kicker">ALPHAGENOME 2 · 16 KB LOCUS</p>
+            <h2 id="ag2-tracks-heading">Epigenomic Tracks</h2>
+          </div>
+          <div class="track-toolbar">
+            <div class="seg-control" role="group" aria-label="Signal view mode">
+              <button type="button" class="seg-btn active" data-track-mode="overlay">REF vs ALT</button>
+              <button type="button" class="seg-btn" data-track-mode="delta">ALT − REF</button>
+              <button type="button" class="seg-btn" data-track-mode="ref">REF</button>
+              <button type="button" class="seg-btn" data-track-mode="alt">ALT</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Focused Evidence Channel 200 bp Readout (Synced 1:1 with Summary) -->
+        <div class="focused-evidence-bar" id="focused-track-evidence" hidden></div>
+
+        <!-- Multi-Track Genome Browser Controls -->
+        <div class="browser-controls">
+          <div class="browser-control-left">
+            <div class="seg-control" role="group" aria-label="Track set filter">
+              <button type="button" class="seg-btn active" data-track-set="core">Core (7)</button>
+              <button type="button" class="seg-btn" data-track-set="observed">Observed (11)</button>
+              <button type="button" class="seg-btn" data-track-set="all">All (45)</button>
+            </div>
+            <input id="track-filter" class="mini-input" type="search" placeholder="Filter mark…" aria-label="Filter epigenomic tracks">
+          </div>
+          <div class="browser-control-right">
+            <div class="seg-control" role="group" aria-label="Window zoom">
+              <button type="button" class="seg-btn active" data-zoom="16384">16 kb</button>
+              <button type="button" class="seg-btn" data-zoom="4096">4 kb</button>
+              <button type="button" class="seg-btn" data-zoom="1024">1 kb</button>
+              <button type="button" class="seg-btn" data-zoom="fine">ATAC 4 bp</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="tracks-canvas-shell">
+          <canvas id="tracks-canvas" aria-label="Interactive AG2 epigenomic perturbation tracks"></canvas>
+        </div>
+        <div class="tracks-footer-bar">
+          <span class="hint" id="track-hover-readout">Hover tracks to inspect coordinates and values · Shaded 200 bp bin</span>
+          <span class="hint num" id="track-window-range"></span>
+        </div>
+
+        <!-- Top Perturbed Tracks Waterfall -->
+        <div class="waterfall-box waterfall-below">
+          <div class="waterfall-head">
+            <span class="sub-label">Top Perturbed Tracks · 200 bp Bin</span>
+            <span class="hint" id="variant-bin-label"></span>
+          </div>
+          <div id="waterfall-list" class="waterfall-list"></div>
+        </div>
+      </section>
+
+      <!-- Section 2: AG2 Chromatin State Scores (Frozen MLP — K562 only) -->
+      <section class="panel workspace-section" id="mlp-scores-section" aria-labelledby="ag2-scores-heading">
+        <div class="section-head">
+          <div>
+            <p class="section-kicker">K562 FROZEN 3-OUTPUT MLP</p>
+            <h2 id="ag2-scores-heading">Chromatin Catalog Scores</h2>
+          </div>
+          <span class="badge ag2">K562 only</span>
+        </div>
+        <p class="boundary-note">
+          Uncalibrated K562 catalog-overlap scores (not functional probabilities or clinical risk). Hover any value for full precision.
+        </p>
+        <div class="score-cards-grid" id="ag2-score-cards"></div>
+      </section>
+
+      <!-- Section 3: Secondary Collapsible AG1 Discrepancy Inspector (HIDDEN WHEN CONCORDANT; COLLAPSED BY DEFAULT!) -->
+      <section class="panel workspace-section discrepancy-section" id="ag1-discrepancy-section" aria-labelledby="ag1-disc-heading" hidden>
+        <div class="section-head">
+          <div>
+            <p class="section-kicker hot-kicker">SECONDARY CROSS-CHECK · AG1 DISCREPANCY DETECTED</p>
+            <h2 id="ag1-disc-heading">AlphaGenome 1 vs. 2 Discrepancy Inspector</h2>
+          </div>
+          <div class="drawer-actions">
+            <span class="badge warn" id="ag1-disc-badge">Discrepancy</span>
+            <button id="ag1-disc-toggle" class="ghost-btn" type="button" aria-expanded="false" aria-controls="ag1-disc-body">Show AG1 comparison</button>
+          </div>
+        </div>
+        <p class="discrepancy-summary" id="ag1-disc-summary"></p>
+
+        <div id="ag1-disc-body" hidden>
+          <div class="disc-grid">
+            <div class="disc-panel" id="ag1-score-diff-panel">
+              <h3 class="disc-subtitle">Chromatin Score &amp; Threshold Comparison</h3>
+              <div class="table-scroll">
+                <table class="score-table" id="ag1-score-diff-table"></table>
+              </div>
+            </div>
+
+            <div class="disc-panel">
+              <div class="disc-track-head">
+                <h3 class="disc-subtitle">AG2 vs. AG1 Perturbation Track Overlay (ALT − REF)</h3>
+                <select id="ag1-track-select" class="sort-select" aria-label="Select observed channel to compare AG2 vs AG1"></select>
+              </div>
+              <div class="ag1-overlay-wrap">
+                <canvas id="ag1-overlay-canvas" aria-label="AG2 versus AG1 perturbation comparison overlay"></canvas>
+              </div>
+              <div class="ag1-overlay-meta" id="ag1-overlay-meta"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Optional Metadata & Provenance Footer Panel -->
+      <section class="panel provenance-panel" id="provenance-panel" hidden></section>
+    </section>
+
+    <footer class="site-footer">
+      <p>GRCh38 · 1-based inclusive · Research explorer · Does not estimate clinical risk or measured ALT effects. Epigenome Lens does not train or fine-tune models on your queries or predictions.</p>
+      <p>AlphaGenome was developed by Google DeepMind. <a href="https://github.com/google-deepmind/alphagenome#license-and-disclaimer">AlphaGenome API client</a> © 2024 Google LLC · <a href="https://alphagenome.google/terms">Terms of Service</a></p>
+    </footer>
+  </main>
+</body>
+</html>
