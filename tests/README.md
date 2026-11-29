@@ -12,7 +12,7 @@ npx playwright install chromium
 npm test
 ```
 
-`npm run test:node` runs the BYOK unit suite. `npm run test:browser` serves the static `web/` directory locally and uses a real Chromium browser to click the BYOK and theme controls.
+`npm run test:node` runs the BYOK unit suite. `npm run test:browser` serves this checkout's static `web/` assets on a test-owned loopback server using an OS-assigned port, then uses a real Chromium browser to click the BYOK and theme controls.
 
 ## Before deploying: isolated API regression tests
 
