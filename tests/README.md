@@ -7,7 +7,7 @@ Run commands from the repository root. Frontend checks use Node's test runner an
 Install the locked Node dependencies and Chromium once, then run both frontend suites:
 
 ```sh
-npm ci
+npm install
 npx playwright install chromium
 npm test
 ```
