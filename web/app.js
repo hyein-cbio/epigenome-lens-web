@@ -347,6 +347,9 @@ function makeKeyEditor({ inline = false } = {}) {
   const editor = byId('byok-editor-template').content.firstElementChild.cloneNode(true);
   if (inline) editor.classList.add('byok-inline');
   const input = editor.querySelector('.byok-key-input');
+  const transferNotice = editor.querySelector('.byok-transfer');
+  transferNotice.id = inline ? 'byok-inline-transfer' : 'byok-header-transfer';
+  input.setAttribute('aria-describedby', transferNotice.id);
   const reveal = editor.querySelector('.byok-reveal');
   const save = editor.querySelector('.byok-save');
   const clear = editor.querySelector('.byok-clear');

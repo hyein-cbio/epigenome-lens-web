@@ -297,6 +297,7 @@
   <template id="byok-editor-template">
     <div class="byok-editor">
       <p class="byok-status hint" role="status"></p>
+      <p class="hint byok-policy byok-transfer">Your key is kept only in this page’s memory, not in browser storage. When you run a live query, the key is sent over HTTPS to the Epigenome Lens server so it can call AlphaGenome. Cached lookups never send your key.</p>
       <label class="byok-field">
         <span>AlphaGenome API key</span>
         <input class="mini-input byok-key-input" type="password" autocomplete="off" spellcheck="false" autocapitalize="off" maxlength="512" disabled>
@@ -307,7 +308,7 @@
         <button class="ghost-btn byok-clear" type="button" disabled>Clear</button>
       </div>
       <p class="byok-error hint" role="alert" hidden></p>
-      <p class="hint byok-policy">When BYOK is enabled, your AlphaGenome API key is used only transiently in server memory to execute your request and is never stored on disk, in a database, or in logs. The browser keeps the key in this page’s memory until you reload, leave, or clear it.</p>
+      <p class="hint byok-policy">When BYOK is enabled, the server uses the key only in memory for that request and does not save it to disk, a database, or logs. Reloading, leaving the page, or selecting Clear removes the key from this page’s memory.</p>
       <p class="hint"><a href="https://github.com/hyein-cbio/epigenome-lens-web">Inspect the project source</a> · <a href="https://alphagenome.google/api">Get an AlphaGenome API key</a></p>
     </div>
   </template>
