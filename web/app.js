@@ -338,7 +338,8 @@ function syncByokUi() {
   autoLive.disabled = manualByok() || !ready || !keySet;
   if (autoLive.disabled) autoLive.checked = false;
   apiPill.className = `api-pill ${ready ? 'live' : 'offline'}`;
-  apiPill.textContent = ready ? (mock ? 'Mock BYOK · Manual' : 'Cache + BYOK Live') : serverStatus ? 'Cache Only' : 'BYOK Unavailable';
+  apiPill.textContent = ready ? (mock ? 'Mock BYOK · Manual' : serverStatus?.live_via_gateway ? 'Cache + BYOK Beta' : 'Cache + BYOK Live')
+    : serverStatus ? 'Cache Only' : 'BYOK Unavailable';
   apiPill.hidden = false;
 
   for (const editor of document.querySelectorAll('.byok-editor')) {

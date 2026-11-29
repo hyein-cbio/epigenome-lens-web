@@ -30,11 +30,13 @@ class Engine:
         return self.result
 
 
-def signed(method='GET', path='/api/status', *, stamp=TIME, nonce=None, body=b'', key=''):
+def signed(method='GET', path='/api/status', *, stamp=TIME, nonce=None, body=b'', key='', scope='canary'):
     nonce = nonce or uuid4().hex
     bucket = 'f0' * 32 if key else '-'
     h = {'X-Lens-Live-Time': stamp, 'X-Lens-Live-Nonce': nonce, 'X-Lens-Live-Bucket': bucket,
-         'X-Lens-Live-Signature': sign(SECRET, stamp, nonce, method, path, bucket, body, key)}
+         'X-Lens-Live-Signature': sign(SECRET, stamp, nonce, method, path, bucket, body, key, scope=scope)}
+    if scope == 'public':
+        h['X-Lens-Live-Scope'] = scope
     if key:
         h.update({'X-AlphaGenome-Key': key, 'Content-Type': 'application/json'})
     return h
@@ -128,6 +130,37 @@ class OriginTest(unittest.TestCase):
                     self.assertFalse(req(headers=signed())[1]['live_available'])
                 self.assertEqual(marker.read_bytes(), b'')
             self.assertEqual(calls, ['called'])
+
+    def test_public_scope_is_separate_from_canary_and_can_be_closed_during_a_call(self):
+        armed = [False]
+        fired = []
+        def stub(result, key, *, disconnected):
+            fired.append(1)
+            self.assertFalse(disconnected())
+            armed[0] = False
+            self.assertTrue(disconnected())
+            return {'status': 'ok'}
+        with TemporaryDirectory() as root:
+            marker = Path(root) / 'spent'
+            marker.touch()
+            callback = make_release(Engine(), stub, SECRET, lambda: False, public_armed=lambda: armed[0],
+                                    receipt=CanaryReceipt(marker), wall=lambda: int(TIME))
+            with worker(callback) as req:
+                self.assertFalse(req(headers=signed(scope='public'))[1]['live_available'])
+                self.assertEqual(req(headers={**signed(), 'X-Lens-Live-Scope':'public'})[0],403)
+                self.assertEqual(req(headers={k:v for k,v in signed(scope='public').items() if k!='X-Lens-Live-Scope'})[0],403)
+                signed_post = lambda: signed('POST','/api/query',body=BODY,key=KEY,scope='public')
+                self.assertEqual(req('POST','/api/query',signed_post(),BODY)[0],503)
+                armed[0] = True
+                self.assertFalse(req(headers=signed())[1]['live_available'])
+                state = req(headers=signed(scope='public'))[1]
+                self.assertEqual(state['live_scope'],'public')
+                self.assertTrue(state['live_available'])
+                with self.assertRaises(RemoteDisconnected):
+                    req('POST','/api/query',signed_post(),BODY)
+                self.assertFalse(req(headers=signed(scope='public'))[1]['live_available'])
+            self.assertEqual(marker.read_bytes(),b'')
+        self.assertEqual(fired,[1])
 
     def test_switch_off_is_seen_by_in_flight_provider(self):
         active = [True]

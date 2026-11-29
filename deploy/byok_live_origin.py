@@ -1,5 +1,6 @@
 """Signed BYOK worker. Start separately from the public cache; disarmed by default."""
 from collections import deque
+from contextvars import ContextVar
 from hashlib import sha256
 from hmac import compare_digest, digest
 from io import BytesIO
@@ -53,8 +54,9 @@ def lease_armed(marker, *, stop=STOP_FILE, clock=time):
         return False
 
 
-def sign(secret, stamp, nonce, method, target, bucket, body, key):
-    data = '\n'.join(('lens/byok/live/v1', stamp, nonce, method, target, bucket,
+def sign(secret, stamp, nonce, method, target, bucket, body, key, *, scope='canary'):
+    protocol = 'lens/byok/public/v1' if scope == 'public' else 'lens/byok/live/v1'
+    data = '\n'.join((protocol, stamp, nonce, method, target, bucket,
                       sha256(body).hexdigest(), sha256(key.encode('ascii')).hexdigest())).encode()
     return digest(secret, data, 'sha256').hex()
 
@@ -78,15 +80,20 @@ class Replay:
             return True
 
 
-def make_release(engine, provider, secret, armed, *, admission=None, replay=None, receipt=None, wall=time):
+def make_release(engine, provider, secret, armed, *, public_armed=None, admission=None, replay=None, receipt=None, wall=time):
     admission = admission if admission is not None else Admission()
     replay = replay if replay is not None else Replay()
+    release_context = ContextVar('release_scope', default='canary')
+
+    def scope_armed(scope):
+        return bool(public_armed and public_armed()) if scope == 'public' else armed()
 
     def guarded(preflight, key, *, disconnected):
-        if not armed():
+        scope = release_context.get()
+        if not scope_armed(scope):
             raise ByokBusy()
-        result = provider(preflight, key, disconnected=lambda: not armed() or disconnected())
-        if not armed():
+        result = provider(preflight, key, disconnected=lambda: not scope_armed(scope) or disconnected())
+        if not scope_armed(scope):
             raise ByokClientDisconnected()
         return result
 
@@ -100,15 +107,18 @@ def make_release(engine, provider, secret, armed, *, admission=None, replay=None
         def do_GET(self):
             if not self._enforce_local_client():
                 return
-            enabled = armed() and (receipt is None or receipt.available())
+            scope = self.release_scope
+            enabled = scope_armed(scope) and (scope != 'canary' or receipt is None or receipt.available())
             self._send_json({'live_available': enabled, 'live_mode': 'byok' if enabled else 'off',
-                             'live_manual_only': True, 'live_profile': PROFILE})
+                             'live_manual_only': True, 'live_profile': PROFILE, 'live_scope': scope})
 
         def do_POST(self):
             original = self.rfile
+            token = release_context.set('canary')
             try:
                 super().do_POST()
             finally:
+                release_context.reset(token)
                 self.rfile = original
 
         def _enforce_local_client(self):
@@ -122,9 +132,11 @@ def make_release(engine, provider, secret, armed, *, admission=None, replay=None
 
             candidates = [self.headers.get_all('X-Lens-Live-' + n, []) for n in HEADER_NAMES]
             keys = self.headers.get_all('X-AlphaGenome-Key', [])
-            if any(len(values) != 1 for values in candidates):
+            scopes = self.headers.get_all('X-Lens-Live-Scope', [])
+            if any(len(values) != 1 for values in candidates) or scopes not in ([], ['public']):
                 self._send_json({'status': 'error'}, 403)
                 return False
+            scope = 'public' if scopes else 'canary'
             stamp, nonce, bucket, signature = (values[0] for values in candidates)
             if (not fullmatch(r'[0-9]{1,12}', stamp) or abs(int(stamp) - wall()) > SKEW
                     or not fullmatch(r'[0-9a-f]{32}', nonce) or not fullmatch(r'[0-9a-f]{64}', signature)
@@ -148,24 +160,26 @@ def make_release(engine, provider, secret, armed, *, admission=None, replay=None
                 except (ValueError, OSError):
                     self._send_json({'status': 'error'}, 400)
                     return False
-            expected = sign(secret, stamp, nonce, self.command, self.path, bucket, body, keys[0] if keys else '')
+            expected = sign(secret, stamp, nonce, self.command, self.path, bucket, body, keys[0] if keys else '', scope=scope)
             if not compare_digest(expected, signature) or not replay.accept(nonce):
                 self._send_json({'status': 'error'}, 403)
                 return False
             if is_query:
-                if not armed():
+                if not scope_armed(scope):
                     self._send_json({'status': 'error', 'message': 'Live BYOK is disabled.'}, 503)
                     return False
                 try:
                     variant = json.loads(body)
                     if (not isinstance(variant, dict) or set(variant) != {'chrom', 'pos', 'ref', 'alt', 'condition', 'allow_live', 'async_mode'}
                             or variant['allow_live'] is not True or variant['async_mode'] is not False
-                            or (receipt is not None and any(variant[k] != v for k, v in CANARY.items()))):
+                            or (scope == 'canary' and receipt is not None and any(variant[k] != v for k, v in CANARY.items()))):
                         raise ValueError()
                 except (UnicodeError, ValueError):
                     self._send_json({'status': 'error'}, 400)
                     return False
                 self.rfile = BytesIO(body)
+                release_context.set(scope)
+            self.release_scope = scope
             self.network_bucket = bucket
             return True
 
@@ -177,7 +191,7 @@ def make_release(engine, provider, secret, armed, *, admission=None, replay=None
                 self.retry_after = retry
                 return self._send_json({'status': 'error', 'message': 'Live query rate limit reached.'}, 429)
             try:
-                if receipt is not None and (not armed() or not receipt.claim()):
+                if self.release_scope == 'canary' and receipt is not None and (not armed() or not receipt.claim()):
                     return self._send_json({'status': 'error', 'message': 'Canary already used or unavailable.'}, 429)
                 return super()._send_query_result(result, allow_live=allow_live)
             finally:
@@ -198,6 +212,13 @@ if __name__ == '__main__':
         # The lease expires without a redeploy; the existing global STOP still wins.
         return lease_armed(state / 'ARMED')
 
+    def public_armed():
+        return not (state / 'ARMED').exists() and lease_armed(state / 'PUBLIC_ARMED')
+
+    def canary_armed():
+        return not (state / 'PUBLIC_ARMED').exists() and armed()
+
     receipt = CanaryReceipt('/byok-receipts/spent')
-    with make_http_server('127.0.0.1', 18889, make_release(engine, provider, secret, armed, receipt=receipt)) as server:
+    with make_http_server('127.0.0.1', 18889, make_release(
+            engine, provider, secret, canary_armed, public_armed=public_armed, receipt=receipt)) as server:
         server.serve_forever()

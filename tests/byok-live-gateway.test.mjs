@@ -10,7 +10,7 @@ const DATA = { chrom: 'chr7', pos: 117587806, ref: 'G', alt: 'C', condition: 'EF
 const ENV = { VERCEL_ENV: 'production', VERCEL_GIT_COMMIT_REF: 'main', BYOK_LIVE_ENABLED: '1', BYOK_LIVE_CF_CLIENT_ID: 'test-id',
   BYOK_LIVE_CF_CLIENT_SECRET: 'test-only-access-token', BYOK_LIVE_SIGNING_KEY: 'a1'.repeat(32), BYOK_LIVE_NETWORK_KEY: 'b1'.repeat(32),
   BYOK_CANARY_CODE_SHA256: createHash('sha256').update(CANARY_CODE).digest('hex') };
-const READY = { live_available: true, live_mode: 'byok', live_manual_only: true, live_profile: 'ag2_k562' };
+const READY = { live_available: true, live_mode: 'byok', live_manual_only: true, live_profile: 'ag2_k562', live_scope: 'canary' };
 const RESULT = { status: 'ok', ag2: { tracks_bundle: { tracks: [{}] } }, ag1: null, condition: { mlp_applicable: false },
   cache: { tier: 'byok_live', cache_hit: false, api_calls: 2, rpc: { retries: 0 } } };
 function outgoing({ key = KEY, origin = PUBLIC, url = PUBLIC + '/api/byok/live', body = DATA, extra } = {}) {
@@ -75,6 +75,46 @@ test('authorized preflight is keyless and can confirm the disarmed origin withou
   const hidden = await handler(new Request(PUBLIC+'/api/byok/status'));
   assert.deepEqual(await hidden.json(),{live_available:false});
   assert.equal(calls, 1);
+});
+
+test('public flag is independent; public scope is signed and permits a different validated SNV', async () => {
+  const noFetch = () => assert.fail('must not forward');
+  const statusRequest = new Request(PUBLIC+'/api/byok/status');
+  assert.deepEqual(await (await makeHandler('status',ENV,noFetch)(statusRequest)).json(),{live_available:false});
+  const env = {...ENV,BYOK_LIVE_ENABLED:'',BYOK_PUBLIC_ENABLED:'1'};
+  const wrong = await makeHandler('status',env,async () => reply(READY))(statusRequest);
+  assert.equal((await wrong.json()).live_available,false);
+  const right = await makeHandler('status',env,async (_url,opts) => {
+    assert.equal(opts.headers['X-Lens-Live-Scope'],'public');
+    return reply({...READY,live_scope:'public'});
+  })(statusRequest);
+  assert.equal((await right.json()).live_available,true);
+  const req = new Request(PUBLIC+'/api/byok/live',{method:'POST',body:JSON.stringify({...DATA,alt:'T'}),headers:{
+    Origin:PUBLIC,'Content-Type':'application/json','X-AlphaGenome-Key':KEY,'x-vercel-forwarded-for':'192.0.2.1'}});
+  const sha = v => createHash('sha256').update(v).digest('hex');
+  const result = await makeHandler('live',env,async (_url,opts) => {
+    const h=opts.headers;
+    const expected=createHmac('sha256',env.BYOK_LIVE_SIGNING_KEY).update(['lens/byok/public/v1',h['X-Lens-Live-Time'],
+      h['X-Lens-Live-Nonce'],'POST','/api/query',h['X-Lens-Live-Bucket'],sha(opts.body),sha(KEY)].join('\n')).digest('hex');
+    assert.equal(h['X-Lens-Live-Signature'],expected);
+    assert.equal(h['X-Lens-Live-Scope'],'public');
+    assert.equal(JSON.parse(opts.body).alt,'T');
+    return reply(RESULT);
+  })(req);
+  assert.equal(result.status,200);
+});
+
+test('keyless public preflight needs the access code and does not enable the release', async () => {
+  let reached = 0;
+  const req = () => new Request(PUBLIC+'/api/byok/status?preflight=public', {headers:{'X-Lens-Canary-Access':CANARY_CODE}});
+  const handler = makeHandler('status',ENV,async (_url,o) => {
+    reached++; assert.equal(o.headers['X-Lens-Live-Scope'],'public');
+    assert.equal(o.headers['X-AlphaGenome-Key'],undefined);
+    return reply({...READY,live_scope:'public',live_available:false,live_mode:'off'});
+  });
+  assert.equal((await handler(new Request(req().url))).status,403);
+  assert.equal(reached,0);
+  assert.deepEqual(await (await handler(req())).json(),{preflight_ok:true,live_available:false,live_profile:'ag2_k562',public_flag:false});
 });
 
 test('live request signs a nonce, body, network group and key; no user headers or retries', async () => {
