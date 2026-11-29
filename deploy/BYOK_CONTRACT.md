@@ -1,32 +1,59 @@
-# AlphaGenome BYOK integration contract
+# Production cache and AlphaGenome BYOK API contract
 
-The frontend supports BYOK, but the current cache-only VPS setup does **not** support user API keys. Its [Nginx configuration](nginx-loopback.conf) strips the `X-AlphaGenome-Key` header before forwarding requests to Python. Keep it in cache-only mode until the backend and proxy chain satisfy and pass the checks below. The optional Python runner is not enabled by the production command or image. For Cloudflare Access configuration, logging checks, the promotion gate, and rollback, see the [staging runbook](BYOK_STAGING.md).
+The [end-to-end runbook](PRODUCTION_RUNBOOK.md) shows which service handles each request. The cache-only VPS process never receives a provider key. Production live lookup is a separate, manually invoked AG2 path exposed only on the canonical site, `https://epigenome-lens.cc`.
 
-## API
+## Public frontend endpoints
 
-- `GET /api/status` advertises `live_available: true` and either `live_mode: "byok"` or `byok_enabled: true` only when the entire HTTPS deployment supports this contract. `live_available: true` by itself does not enable BYOK. An explicit `live_available: false` in a cache-miss response suppresses the live action for that query.
-- A normal `POST /api/query` uses `allow_live: false` and `async_mode: false`. Cached hits, miss previews, suggestions, locus lookup, and status never need a key. The frontend obtains a miss preview before a manual or automatic live request. URL opens and browser history loads are always cache-only.
-- A confirmed miss uses same-origin HTTPS `POST /api/query` with `allow_live: true`, `async_mode: false`, and header `X-AlphaGenome-Key`. The key is never in the JSON body or the URL. The browser will not follow redirects on this request. Recheck the cache on the server before making any upstream call.
-- Live responses are synchronous: return the usual `{"status":"ok", ...}` result or a credential-free HTTP error. Do not return queued jobs or put the credential on a background job that outlives the request. Verify proxy timeouts before advertising availability; a timed-out request must not leave detached work holding the key.
-- The browser keeps the key only in page memory, not in Web Storage or cookies. Clearing or changing the key, starting another query, or leaving the page aborts an in-flight browser request. This does not revoke the key at Google or undo completed work. An external proxy may keep an upstream connection open, so validate disconnect propagation separately before enabling live traffic.
+| Method and path | Responsibility | Credential |
+| --- | --- | --- |
+| `GET /api/status` | Cache, reference and cohort readiness. `live_available: false` is expected even if BYOK is on. | None |
+| `GET /api/suggest?q=…` | Search the available index or return locus suggestions. | None |
+| `POST /api/query` | Cache hit, miss, or other keyless lookup. UI sends `allow_live: false` and `async_mode: false`. | None |
+| `GET /api/byok/status` | Canonical live readiness. A disabled or unhealthy origin produces `{"live_available": false}`. | None |
+| `POST /api/byok/live` | Manual, same-origin synchronous lookup. Cache and REF are checked again at the worker. | User's own `X-AlphaGenome-Key` header only |
 
-## Before enabling live traffic
+The old Vercel alias always reports live unavailable. A ready public status includes `live_available: true`, `live_mode: "byok"`, `live_profile: "ag2_k562"`, `live_manual_only: true`, and `live_via_gateway: true`. Readiness depends on both the Production gateway flag and its matching VPS gate. `/api/byok/status?preflight=public` is an operator-only diagnostic, not a public readiness API. Cloudflare's private host path `/api/byok/query` is **not** a browser endpoint.
 
-1. Require the key on the live branch; never fall back to a shared server key. Use it only for the request and do not retain it in any client pool, job history, traces, exception details, database, disk, RPC memo, or cache key/metadata. Never echo it in responses. Do not coalesce live work across credentials.
-2. Verify that Vercel, Cloudflare, the tunnel, Nginx, and the app pass the header to the intended backend without logging, capturing, or persisting it. Disable header capture in observability and error reporting. Use `Cache-Control: no-store` on API responses and bypass shared proxy caching for key-bearing requests.
-3. Using a synthetic sentinel and mocked upstream, check cache hit, missing-key refusal, successful live query, rejected key, upstream failure, timeout/cancellation, and redirects. Verify that the sentinel is absent from logs, traces, job state, and persisted files. Confirm the public cache-only paths never receive it.
-4. Review storage and publication rules for **results separately from key handling**. Only after verifying the no-retention policy in the deployed code and infrastructure should the status endpoint advertise BYOK and the UI's conditional no-storage notice apply.
+### Live request shape
 
-## Restricted staging runner
+Send only this set of fields, with no query string. This is a format example, not an instruction to submit a fresh provider request.
 
-The optional runner adapts the archived `epigenomic_pair.allele_sequences` and `safe_alphagenome.ConservativeClient` protocol. It supports only manual, reference-validated human GRCh38 K562 SNVs and the observed AG2 histone/ATAC tracks. It does not run AG1 or the frozen MLP. It never reads a server key file, queues work, or writes new results or memo records. A request-owned TLS channel shares a 20-second RPC deadline across the missing REF/ALT calls, with no retries and at most two concurrent live requests. The archived stop file `data/runtime/alphagenome-v2.STOP` is checked before each outbound call. If the loopback proxy closes the upstream HTTP connection, the request thread cancels a pending gRPC call and does not start the next allele. This requires the proxy to propagate the disconnect; do not infer that from the browser closing its request.
+```json
+{
+  "chrom": "chr7",
+  "pos": 117587806,
+  "ref": "G",
+  "alt": "C",
+  "condition": "EFO:0002067",
+  "allow_live": true,
+  "async_mode": false
+}
+```
 
-- Existing `result.v3.json` and cohort hits are read first without a key. Optionally, `--byok-read-memo PATH` reads a pre-existing, operator-approved AG2 memo (`PATH/ag2/`), checking the archived sequence/interval/model identity and checksums. Mount it read-only and only supply artifacts you are authorized to expose to staging users. A verified memo hit skips that allele's RPC. Missing entries are never created; corrupt entries fail closed.
-- Build a **separate** image with `docker build --build-arg INSTALL_BYOK_SDK=1 -t epigenome-lens-api:byok-staging .`. Run the normal module with `--enable-byok`, a separate loopback port, and the usual read-only FASTA/index and cache mounts. There is no key at startup. Never add this flag to the production command. Do not publish this service without independent access control. Server `Origin` checks are not authentication.
-- Before exposing even a restricted HTTPS staging route to real keys, verify header handling and cache bypass at each proxy, end-to-end timeout and client disconnect behavior, and provider terms. Keep Nginx upstream retry disabled for key-bearing POSTs and `proxy_ignore_client_abort off`. A bounded RPC is not proof that disconnects propagate immediately through an external rewrite. For the current public frontend, keep key forwarding and live capability flags disabled.
+The JSON is for a human GRCh38 SNV: `pos` is a positive one-based integer, the chromosome is `chr1`–`chr22`, `chrX`, or `chrY`, and `ref` and `alt` are different uppercase single bases. Only K562 (`EFO:0002067`) is supported for live inference. The worker validates the reference and supported bin bounds. Raw sequence uploads, arbitrary conditions, multi-base alleles, queue submission, and sharing provider keys are not part of this API.
 
-## Local mock checkpoint (not an enable switch)
+The browser first checks the cache and offers a live action for a supported miss in an enabled deployment. It never automatically runs live on URL open, refresh, or history navigation. A concurrent cache fill can still turn a live-path request into a cache hit with no provider calls; on a real live miss the worker produces observed AG2 histone and ATAC tracks from two calls, without AG1 or frozen MLP scores. The frontend labels the latter **Live AG2 BYOK · Result not stored**. New live results are not written to disk or to a shared cache.
 
-The local HTTP test harness injects a synchronous mock into `make_handler`. Only that handler advertises `byok_mock: true`, which makes the frontend manual-only. Both sides reject keys outside the `synthetic-byok-` test format. The normal Docker entry point installs no mock, and the production proxy still strips the header. There are no SDK calls, queued jobs, or writes of mock results.
+| Response | Meaning |
+| --- | --- |
+| `200` on a cache lookup | Read the payload status: it can still be a cache miss, REF mismatch, locus prompt, or other non-graph result. |
+| `200` on a live query | Synchronous, validated result, from cache or fresh AG2. Never a queued job. |
+| `400` or `405` | Unsupported request shape, Origin, or method. |
+| `401` | No usable AlphaGenome key, or the provider rejected the supplied key. |
+| `403` | Protected preflight or private origin authorization failed. |
+| `429` | Edge, worker, or provider capacity. Respect a valid `Retry-After` if present. Do not retry automatically. An edge error need not have the same JSON shape as an app response. |
+| `502`, `503`, `504` | The live operation could not complete, was unavailable, or met a deadline. The app does not return raw origin/provider errors. Check status and diagnostics without retrying with a key. |
 
-Run the checks in [tests/README.md](../tests/README.md#local-byok-mock). Optional tests exercise authenticated loopback Nginx HTTPS with generated credentials and real protobuf/gRPC on an isolated loopback server. These validate local key forwarding and cancellation, not a Cloudflare or Vercel disconnect path, Google provider behavior, or infrastructure key retention. Production capability flags must remain off until those checks pass in a separate protected HTTPS staging deployment.
+## Credential, privacy, and stop boundaries
+
+1. The user's key stays in page memory, not in Web Storage or cookies. Send it only in the HTTPS header of the manual live POST. The browser refuses redirects and aborts pending work when the key is cleared or changed, a new query starts, or the user leaves. Canceling a request does not revoke the key or undo completed work.
+2. Vercel sends only allowlisted headers and a bounded body to the Access-protected origin. Service Auth and the worker's signed request checks are independent; a browser `Origin` check is not authentication. The signed envelope uses a nonce and timestamp and binds request data; neither the key nor the envelope belongs in telemetry. The cache path strips the key header. Unrelated incoming cookies, auth headers, and browser session identifiers do not go to the provider.
+3. There is no server provider key, key pool, request coalescing across users, queue, retry, or result/memo write. The active provider reuses the archived REF/ALT and K562 track contract with a request-owned TLS channel. The shared RPC deadline is 20 seconds for the two calls. Vercel uses a 26-second upstream abort signal and has a 30-second function limit; the live and ingress Nginx read timeouts are 24 and 25 seconds respectively (read timeouts are not overall deadlines). Nginx does not retry or ignore a client abort. Verify cancellation across the actual path rather than assuming a browser abort reached gRPC.
+4. Use `Cache-Control: no-store` on API responses, host-specific edge cache bypass, and no logging/export of credentials, signatures, cookies, or raw query/result bodies. The VPS uses short-lived network grouping for rate limits, not raw client addresses or provider keys. Current admission and operational stops are documented in [BYOK release controls](BYOK_RELEASE.md).
+5. Keep `PUBLIC_ENABLED` removal and the existing global `data/runtime/alphagenome-v2.STOP` available independently of Vercel deployment. Enabling the frontend flag alone does not activate the worker. Preserve the independent cache path during any rollback.
+
+## Staging and test boundaries
+
+The [separate staging runbook](BYOK_STAGING.md) covers Access, synthetic keys, and historical real-key canaries. The cache-only Docker entry point never enables a live or mock provider. The optional staging module switch `--enable-byok` is **not** the production worker command; staging can optionally read approved legacy memos, but the standing production worker does not use a memo root. Do not expose a staging listener without Access or import staging/Vercel Preview credentials into Production.
+
+Use synthetic keys only in isolated Mock tests, and use the [Production smoke suite](../tests/README.md#after-deploying-verify-the-http-path) with no provider key. A synthetic integration can exercise cancellation and failures, while the protected canary verifies real provider interoperability. These are different checks. [Reuse audit](BYOK_RELEASE_REUSE.md) describes which inference code was adapted rather than rewritten.

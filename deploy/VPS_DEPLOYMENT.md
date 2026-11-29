@@ -1,6 +1,6 @@
 # Deploy Epigenome Lens on a Linux VPS
 
-This guide deploys a **cache-only, public API** on a Linux VPS and connects it to the Vercel frontend. Run VPS commands from the root of your checkout unless noted otherwise.
+This guide deploys the **independent cache-only API** on a Linux VPS and connects it to the Vercel frontend. It does not install or activate the live worker; see the [end-to-end runbook](PRODUCTION_RUNBOOK.md) for both paths. Run VPS commands from the root of your checkout unless noted otherwise.
 
 ```text
 Browser -> Vercel /api/* -> HTTPS public Cloudflare hostname
@@ -71,7 +71,7 @@ A successful status response or a search hit does not prove that tracks are avai
 
 ### Seven-day derived-cache retention
 
-The API treats `cache/variants/<key>/result.v3.json` as expired seven days (168 hours) after its filesystem modification time, even before it is physically deleted. Reading an entry does not extend its lifetime. Keep durable public examples as approved cohort artifacts rather than relying on this cache. The API mount remains read-only. The separate maintenance command deletes only expired regular v3 result files in canonical variant directories; it does not follow symlinks or delete raw artifacts, legacy files, reference data, RPC memos, or directories.
+A cache image built with the seven-day policy treats `cache/variants/<key>/result.v3.json` as expired 168 hours after its filesystem modification time, even before it is physically deleted. A Git or Vercel deployment does not upgrade the executing cache image or install or enable the timer. Confirm the image and maintenance timer separately before relying on expiration or deletion. Reading an entry does not extend its lifetime. Keep durable public examples as approved cohort artifacts rather than relying on this cache. The API mount remains read-only. The separate maintenance command deletes only expired regular v3 result files in canonical variant directories; it does not follow symlinks or delete raw artifacts, legacy files, reference data, RPC memos, or directories.
 
 Run a dry run as the deploy user before enabling deletion. The same command with `--apply` deletes eligible files; avoid running it while another process is replacing cache entries.
 

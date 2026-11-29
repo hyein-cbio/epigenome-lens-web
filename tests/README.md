@@ -1,6 +1,6 @@
 # Web service checks
 
-Run commands from the repository root. Frontend checks use Node's test runner and Playwright; Python backend checks use the standard-library test runner. Only the local backend tests need the backend source and its installed dependencies (NumPy in the cache-only backend).
+Run commands from the repository root. The [end-to-end runbook](../deploy/PRODUCTION_RUNBOOK.md) explains when to run these checks and how to isolate a failed hop. Frontend checks use Node's test runner and Playwright; Python backend checks use the standard-library test runner. Only the local backend tests need the backend source and its installed dependencies (NumPy in the cache-only backend).
 
 ## Frontend browser regression
 

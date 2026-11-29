@@ -1,6 +1,6 @@
 # Cloudflare Access BYOK staging runbook
 
-This runbook covers the **separate staging environment**, not the [public cache-only deployment](VPS_DEPLOYMENT.md). The staging browser and `/api/*` requests use the same Access-protected hostname and go directly to Cloudflare Tunnel → loopback Nginx → the staging Python server. The first gate is **Mock only**. Do not connect a real provider or ask for a real key until the verification and administrator checks below pass. For API behavior and key lifetime, see the [BYOK contract](BYOK_CONTRACT.md).
+This runbook covers the **separate staging environment**, not the [live or cache Production paths](PRODUCTION_RUNBOOK.md). Preview branches are for testing; do not merge their static Mock configs into `main` or reuse their secrets in Production. The staging browser and `/api/*` requests use the same Access-protected hostname and go directly to Cloudflare Tunnel → loopback Nginx → the staging Python server. The first gate is **Mock only**. Do not connect a real provider or ask for a real key until the verification and administrator checks below pass. For API behavior and key lifetime, see the [BYOK contract](BYOK_CONTRACT.md).
 
 ## Deployment inventory
 

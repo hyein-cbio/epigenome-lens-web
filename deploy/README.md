@@ -1,6 +1,6 @@
 # Deploy and prepare backend data on the VPS
 
-For the public cache-only deployment, see [VPS deployment](VPS_DEPLOYMENT.md). For the separate Cloudflare Access test environment and no-capture checklist, see [BYOK staging](BYOK_STAGING.md).
+Start with the [end-to-end Production runbook](PRODUCTION_RUNBOOK.md) for the full request path, release checks, and rollback. [VPS deployment](VPS_DEPLOYMENT.md) covers the independent cache backend; [BYOK release controls](BYOK_RELEASE.md) cover the live worker. [BYOK staging](BYOK_STAGING.md) is the separate Access-protected test environment. This page prepares only reference data.
 
 ## GRCh38 reference for coordinate lookups
 
