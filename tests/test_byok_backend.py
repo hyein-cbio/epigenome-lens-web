@@ -151,7 +151,8 @@ class MockByokBackendTest(unittest.TestCase):
         key = "local-fixture-not-a-provider-key"
         calls = []
 
-        def fake_provider(preflight, supplied_key):
+        def fake_provider(preflight, supplied_key, *, disconnected):
+            self.assertFalse(disconnected())
             self.assertEqual(supplied_key, key)
             self.assertEqual(preflight["locus"]["ref"], preflight["variant"]["ref"])
             calls.append(preflight["variant"]["pos"])

@@ -1,11 +1,13 @@
 """Legacy memo compatibility and bounded transport tests; no real keys or network."""
 
+from concurrent.futures import ThreadPoolExecutor
 import csv
 import hashlib
 import importlib.util
 import json
 from pathlib import Path
 import tempfile
+import threading
 from types import SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, patch
@@ -80,7 +82,9 @@ class LiveByokTransportTest(unittest.TestCase):
         outputs = [SimpleNamespace(output_type=value, track_data=resolution, HasField=lambda _: True)
                    for value, resolution in zip(names, (128, 1))]
         stub = MagicMock()
-        stub.PredictSequence.return_value = SimpleNamespace(outputs=outputs)
+        call = stub.PredictSequence.future.return_value
+        call.result.return_value = SimpleNamespace(outputs=outputs)
+        call.done.return_value = True
 
         def decode(resolution, *, interval):
             return SimpleNamespace(values=self.np.ones((16_384 // resolution, 1), dtype=self.np.float32),
@@ -93,9 +97,9 @@ class LiveByokTransportTest(unittest.TestCase):
         with patch.object(grpc, "secure_channel") as channel, patch.object(self.live, "STOP_FILE", self.root / "absent.STOP"), \
                 patch.object(dna_model_service_pb2_grpc, "DnaModelServiceV2Stub", return_value=stub), \
                 patch.object(track_data_utils, "from_protos", side_effect=decode), \
-                patch.object(self.live, "time", SimpleNamespace(monotonic=iter((100.0, 101.0, 102.0)).__next__)):
-            result = provider(self.preflight, key)
-            calls = stub.PredictSequence.call_args_list
+                patch.object(self.live, "time", SimpleNamespace(monotonic=iter((100.0, 101.0, 102.0, 200.0, 201.0)).__next__)):
+            result = provider(self.preflight, key, disconnected=lambda: False)
+            calls = stub.PredictSequence.future.call_args_list
             self.assertEqual([c.args[0].sequence for c in calls], list(self.alleles))
             self.assertEqual([c.kwargs["timeout"] for c in calls], [19.0, 18.0])
             self.assertTrue(all(c.kwargs["metadata"] == (("x-goog-api-key", key),) for c in calls))
@@ -105,10 +109,69 @@ class LiveByokTransportTest(unittest.TestCase):
             self.assertIsNone(result["ag1"])
             self.assertIsNone(result["ag2"]["scores"])
             self.assertFalse(self.memo.exists())
-        for allele in self.alleles:
-            self.write_legacy_memo(allele)
+            self.write_legacy_memo(self.alleles[0])
+            stub.PredictSequence.future.reset_mock()
+            partial = provider(self.preflight, key, disconnected=lambda: False)
+            self.assertEqual(stub.PredictSequence.future.call_count, 1)
+            self.assertEqual(stub.PredictSequence.future.call_args.args[0].sequence, self.alleles[1])
+            self.assertEqual(partial["cache"]["api_calls"], 1)
+            self.assertEqual(partial["cache"]["rpc"]["cache_hits"], 1)
+        self.write_legacy_memo(self.alleles[1])
         with patch.object(grpc, "secure_channel", side_effect=AssertionError("memo hit must not open a channel")):
-            cached = provider(self.preflight, key)
+            cached = provider(self.preflight, key, disconnected=lambda: False)
         self.assertEqual(cached["cache"]["tier"], "byok_memo")
         self.assertEqual(cached["cache"]["api_calls"], 0)
         self.assertIs(cached["cache"]["cache_hit"], True)
+
+    @unittest.skipUnless(importlib.util.find_spec("alphagenome"), "optional pinned BYOK SDK not installed")
+    def test_loopback_grpc_protobuf_and_rpc_cancellation(self):
+        import grpc
+        import pandas as pd
+        from alphagenome.data import genome, track_data
+        from alphagenome.models.v2 import dna_client, track_data_utils
+        from alphagenome.protos.v2 import dna_model_service_pb2, dna_model_service_pb2_grpc
+
+        test = self
+        started, cancelled, stall = (threading.Event() for _ in range(3))
+        key = "local-fixture-not-a-provider-key"
+        received = []
+        interval = genome.Interval("chr1", 0, 16_384)
+        response = dna_model_service_pb2.PredictSequenceResponse()
+        for output, resolution in ((dna_client.OutputType.CHIP_HISTONE, 128), (dna_client.OutputType.ATAC, 1)):
+            track = track_data.TrackData(self.np.ones((16_384 // resolution, 1), dtype=self.np.float32),
+                                         pd.DataFrame([{"name": "fixture", "strand": ".", "biosample_curie": "EFO:0002067",
+                                                        "imputation_mode": "observed", "histone_mark": "H3K27ac"}]),
+                                         resolution=resolution, interval=interval)
+            response.outputs.add(output_type=output.to_proto(), track_data=track_data_utils.to_protos(track))
+
+        class FakeUpstream(dna_model_service_pb2_grpc.DnaModelServiceV2Servicer):
+            def PredictSequence(self, request, context):
+                test.assertEqual(dict(context.invocation_metadata()).get("x-goog-api-key"), key)
+                received.append(hashlib.sha256(request.sequence.encode()).hexdigest())
+                if stall.is_set():
+                    context.add_callback(cancelled.set)
+                    started.set()
+                    cancelled.wait(3)
+                return response
+
+        pool = self.enterContext(ThreadPoolExecutor(max_workers=2))
+        server = grpc.server(pool)
+        dna_model_service_pb2_grpc.add_DnaModelServiceV2Servicer_to_server(FakeUpstream(), server)
+        port = server.add_insecure_port("127.0.0.1:0")
+        self.assertGreater(port, 0)
+        server.start()
+        self.addCleanup(lambda: server.stop(0).wait(timeout=3))
+        provider = self.live.make_live_provider(self.fasta)
+
+        # Redirect the transport locally; this checks real protobuf/RPC behavior,
+        # not Google's endpoint, TLS or quota. The container has no external network.
+        with patch.object(grpc, "secure_channel", side_effect=lambda *_args, **_kw: grpc.insecure_channel(f"127.0.0.1:{port}")), \
+                patch.object(self.live, "STOP_FILE", self.root / "absent.STOP"):
+            payload = provider(self.preflight, key, disconnected=lambda: False)
+            self.assertEqual(received, [hashlib.sha256(s.encode()).hexdigest() for s in self.alleles])
+            self.assertEqual({t["kind"] for t in payload["ag2"]["tracks_bundle"]["tracks"]}, {"histone", "atac"})
+            stall.set()
+            with self.assertRaises(self.live.ByokClientDisconnected):
+                provider(self.preflight, key, disconnected=started.is_set)
+            self.assertTrue(cancelled.wait(1), "gRPC server did not receive cancellation")
+            self.assertEqual(len(received), 3, "no ALT call may start after REF is aborted")

@@ -9,11 +9,13 @@ import ipaddress
 import json
 from pathlib import Path
 import re
+import select
 import socket
 from typing import Callable
 from urllib.parse import parse_qs, urlparse
 
-from .live_byok import PROFILE, ByokBusy, ByokKeyRejected, make_live_provider, supports_variant
+from .live_byok import (PROFILE, ByokBusy, ByokClientDisconnected, ByokKeyRejected,
+                        make_live_provider, supports_variant)
 from .query import DEFAULT_CACHE_DIR, QueryEngine, ReferenceUnavailable
 
 QUERY_FIELDS = frozenset({"query", "chrom", "pos", "ref", "alt", "condition"})
@@ -103,7 +105,7 @@ def _request_targets_this_server(host_header: str | None, origin_header: str | N
 
 
 def make_handler(engine: QueryEngine, *, byok_mock: Callable[[dict, str], dict] | None = None,
-                 live_provider: Callable[[dict, str], dict] | None = None):
+                 live_provider: Callable[..., dict] | None = None):
     """Cache-only unless a synchronous provider is explicitly supplied."""
     if byok_mock is not None and live_provider is not None:
         raise ValueError("Choose either the mock or the live provider")
@@ -169,6 +171,18 @@ def make_handler(engine: QueryEngine, *, byok_mock: Callable[[dict, str], dict] 
                 HTTPStatus.SERVICE_UNAVAILABLE,
             )
 
+        def _client_disconnected(self) -> bool:
+            # Plain loopback HTTP behind the TLS proxy. The request body is fully read.
+            try:
+                if not select.select([self.connection], [], [], 0)[0]:
+                    return False
+                flags = socket.MSG_PEEK | getattr(socket, "MSG_DONTWAIT", 0)
+                return not self.connection.recv(1, flags)
+            except BlockingIOError:
+                return False
+            except OSError:
+                return True
+
         def _send_query_result(self, result: dict, *, allow_live: bool = False) -> None:
             if result["status"] != "cache_miss":
                 return self._send_json(result)
@@ -197,12 +211,18 @@ def make_handler(engine: QueryEngine, *, byok_mock: Callable[[dict, str], dict] 
                 if byok_mock is not None:
                     output = byok_mock(result["variant"], key)
                 else:
-                    output = live_provider(result, key)
+                    output = live_provider(result, key, disconnected=self._client_disconnected)
+                    if self._client_disconnected():
+                        raise ByokClientDisconnected()
                 if not isinstance(output, dict) or output.get("status") != "ok":
                     raise ValueError("Invalid provider response")
                 encoded = _json_bytes({**output, "byok_mock": True} if byok_mock is not None else output)
                 if key.encode("ascii") in encoded:
                     raise ValueError("Unsafe provider response")
+            except ByokClientDisconnected:
+                self.close_connection = True
+                self.log_message("BYOK API: local client disconnected")
+                return
             except (MockKeyRejected, ByokKeyRejected):
                 return self._send_json({"status": "error", "message": "The BYOK key was rejected."},
                                        HTTPStatus.UNAUTHORIZED)

@@ -40,7 +40,15 @@ python3 -B -m unittest discover -s tests -p 'test_byok_backend.py' -v
 node --test tests/byok.test.cjs
 ```
 
-If NumPy is not installed on the host, use the read-only Docker command above and change its `-p` pattern to `test_byok_backend.py`. The local harness accepts synthetic keys only, uses a fake synchronous provider, and checks the cache recheck, missing or rejected keys, simulated timeout, upstream errors, and absence of synthetic keys from responses, application logs, and fixture files. The frontend test verifies manual-only mock behavior. No SDK, production key, public staging route, or production configuration change is needed. A simulated timeout is not a test of a real SDK deadline or network disconnect.
+If NumPy is not installed on the host, use the read-only Docker command above and change its `-p` pattern to `test_byok_backend.py`. The local harness accepts synthetic keys only, uses a fake synchronous provider, and checks the cache recheck, missing or rejected keys, simulated timeout, upstream errors, and absence of synthetic keys from responses, application logs, and fixture files. The frontend test verifies manual-only mock behavior. No SDK, production key, public staging route, or production configuration change is needed. A simulated timeout is not a test of a real SDK deadline or network disconnect through a hosted proxy.
+
+Run the optional loopback HTTPS suite on a host with `nginx`, `openssl`, and a Python environment with NumPy installed:
+
+```sh
+LENS_TEST_LOCAL_HTTPS=1 python3 -B -m unittest discover -s tests -p 'test_byok_https.py' -v
+```
+
+It starts a separate loopback Nginx instance with an ephemeral TLS certificate and access password, checks header forwarding and response/log sanitization with synthetic keys, and verifies that closing the HTTPS connection cancels a pending fake RPC. It does not touch the installed Nginx config. The optional SDK image (`INSTALL_BYOK_SDK=1`) also runs `test_byok_transport.py` with a local gRPC server: actual protobuf round trip, cancellation observed by the server, and verified memo hits requiring 0 or 1 outbound call. This does not exercise the production proxy chain or Google.
 
 ## After deploying: verify the HTTP path
 

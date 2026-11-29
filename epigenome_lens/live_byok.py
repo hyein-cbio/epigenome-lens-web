@@ -20,6 +20,7 @@ SDK_VERSION = "2.0.0"
 MODEL_VERSION = "ALL_FOLDS"
 CONTEXT_BP = 16_384
 RPC_TIMEOUT_SECONDS = 20
+CANCEL_POLL_SECONDS = 0.1
 MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 PROVIDER_ADDRESS = "dns:///gdmscience.googleapis.com:443"
 OUTPUTS = ("CHIP_HISTONE", "ATAC")
@@ -32,6 +33,30 @@ class ByokKeyRejected(Exception):
 
 class ByokBusy(Exception):
     """No local slot is available or the upstream quota is exhausted."""
+
+
+class ByokClientDisconnected(Exception):
+    """The local proxy closed its connection before the response."""
+
+
+def _check_client(disconnected):
+    if disconnected():
+        raise ByokClientDisconnected()
+
+
+def _wait_for_rpc(call, disconnected, wait_expired):
+    """Wait within the request thread; cancel the RPC if the HTTP peer leaves."""
+    try:
+        while True:
+            _check_client(disconnected)
+            try:
+                return call.result(timeout=CANCEL_POLL_SECONDS)
+            except wait_expired:
+                # This is only a polling timeout. The RPC has its own deadline.
+                continue
+    finally:
+        if not call.done():
+            call.cancel()
 
 
 def supports_variant(variant: dict) -> bool:
@@ -159,7 +184,8 @@ def make_live_provider(fasta_path: Path, *, memo_root: Path | None = None):
     slots = BoundedSemaphore(2)
     condition = model_condition.from_curies([K562]).to_proto()
 
-    def predict(preflight: dict, key: str) -> dict:
+    def predict(preflight: dict, key: str, *, disconnected) -> dict:
+        _check_client(disconnected)
         variant = preflight["variant"]
         if not supports_variant(variant):
             raise ValueError("unsupported live variant")
@@ -183,6 +209,7 @@ def make_live_provider(fasta_path: Path, *, memo_root: Path | None = None):
                     for i, sequence in enumerate(alleles):
                         if results[i] is not None:
                             continue
+                        _check_client(disconnected)
                         if STOP_FILE.exists():
                             raise ByokBusy()
                         remaining = deadline - time.monotonic()
@@ -194,7 +221,10 @@ def make_live_provider(fasta_path: Path, *, memo_root: Path | None = None):
                             condition=condition,
                         )
                         try:
-                            response = stub.PredictSequence(request, timeout=remaining, metadata=(("x-goog-api-key", key),))
+                            call = stub.PredictSequence.future(
+                                request, timeout=remaining, metadata=(("x-goog-api-key", key),),
+                            )
+                            response = _wait_for_rpc(call, disconnected, grpc.FutureTimeoutError)
                         except grpc.RpcError as exc:
                             code = exc.code()
                             if code in (grpc.StatusCode.UNAUTHENTICATED, grpc.StatusCode.PERMISSION_DENIED):
@@ -212,6 +242,7 @@ def make_live_provider(fasta_path: Path, *, memo_root: Path | None = None):
                                 raise ValueError("expected one AG2 result for each requested output")
                             output[name] = track_data_utils.from_protos(matches[0], interval=interval)
                         results[i] = output
+            _check_client(disconnected)
             pairs = {kind: tuple(result[name] for result in results)
                      for kind, name in (("histone", "chip_histone"), ("atac", "atac"))}
             return _live_payload(preflight, pairs, bounds, misses)
