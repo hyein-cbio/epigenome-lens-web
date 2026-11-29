@@ -1,0 +1,9 @@
+[Unit]
+Description=Prune Epigenome Lens derived results older than seven days
+
+[Service]
+Type=oneshot
+EnvironmentFile=%h/.config/epigenome-lens/cache-prune.env
+ExecStart=/usr/bin/python3 ${EPIGENOME_LENS_DIR}/epigenome_lens/cache_lifecycle.py --cache-dir ${EPIGENOME_LENS_CACHE_DIR} --apply
+NoNewPrivileges=yes
+Nice=10

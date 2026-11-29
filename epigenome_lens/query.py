@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import re
 
 from .artifacts import K562, load_raw_pair
+from .cache_lifecycle import DERIVED_CACHE_VERSION, RESULT_FILENAME, VARIANT_KEY, is_expired
 from .cohort import CHROM_LENGTHS, DEFAULT_COHORT, DEFAULT_SCORES, THRESHOLDS, load_cohort
 from .reference import read_sequence
 from .tracks import cohort_payload
@@ -16,8 +18,6 @@ DEFAULT_FASTA = Path("data/reference/hg38/hg38.chr25.fa")
 DEFAULT_AG2_CAMPAIGN = ROOT / "data/alphagenome_v2/campaigns/ag1_manifest_10000_20261113T104100Z"
 DEFAULT_AG1_RUN = ROOT / "data/experiments/clinvar_k562_10000/run_v1"
 DEFAULT_CACHE_DIR = ROOT / "data/query_server_cache"
-DERIVED_CACHE_VERSION = 3
-RESULT_FILENAME = f"result.v{DERIVED_CACHE_VERSION}.json"
 
 CELL_TYPE_PRESETS = (
     {"curie": "EFO:0002067", "label": "K562", "description": "Chronic myeloid leukemia (10k cohort + frozen MLP)", "mlp_supported": True},
@@ -197,10 +197,19 @@ class QueryEngine:
         )
 
     def _try_load_cached_variant(self, key: str) -> dict | None:
-        path = self.variants_cache_dir / key / RESULT_FILENAME
-        if not path.is_file():
+        if not VARIANT_KEY.fullmatch(key):
             return None
-        cached = json.loads(path.read_text(encoding="utf-8"))
+        path = self.variants_cache_dir / key / RESULT_FILENAME
+        if self.variants_cache_dir.is_symlink() or path.parent.is_symlink() or path.is_symlink() or not path.is_file():
+            return None
+        try:
+            with path.open(encoding="utf-8") as handle:
+                if is_expired(os.fstat(handle.fileno())):
+                    return None
+                cached = json.load(handle)
+        except FileNotFoundError:
+            # The maintenance process may remove the entry between stat and open.
+            return None
         cache = cached.get("cache", {})
         if cache.get("cache_schema_version") != DERIVED_CACHE_VERSION:
             return None

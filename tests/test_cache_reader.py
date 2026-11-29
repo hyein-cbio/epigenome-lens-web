@@ -2,8 +2,10 @@
 
 from importlib.util import find_spec
 import json
+import os
 from pathlib import Path
 import tempfile
+import time
 import unittest
 
 @unittest.skipUnless(find_spec("numpy"), "NumPy is required for backend tests")
@@ -31,6 +33,25 @@ class CacheReaderTests(unittest.TestCase):
         self.assertIs(miss["live_available"], False)
         self.assertEqual(miss["api_calls"], 0)
         self.assertFalse(self.cache_dir.exists())
+
+    def test_expired_result_is_a_miss_and_is_not_deleted_by_api(self):
+        from epigenome_lens.cache_lifecycle import RETENTION_NS
+
+        key = "chr1_13_A_T"
+        path = self.cache_dir / "variants" / key / "result.v3.json"
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({
+            "status": "ok", "cache": {"cache_schema_version": 3},
+            "variant": {"key": key, "chrom": "chr1", "pos": 13, "ref": "A", "alt": "T"},
+            "cross_check": {"has_discrepancy": False},
+        }), encoding="utf-8")
+        self.assertEqual(self.engine.query_variant(query="chr1:13 A>T")["status"], "ok")
+        old = time.time_ns() - RETENTION_NS - 1_000_000_000
+        os.utime(path, ns=(old, old))
+        self.assertEqual(self.engine.query_variant(query="chr1:13 A>T")["status"], "cache_miss")
+        self.assertEqual(self.engine.status_summary()["server_cached_count"], 0)
+        self.assertEqual(self.engine.suggest("chr1:13")["locus"]["cached_variants"], [])
+        self.assertEqual(path.stat().st_mtime_ns, old)
 
     def test_cache_hit_is_condition_scoped_version_checked_and_read_only(self):
         key = "EFO_0001187__chr1_13_A_T"
