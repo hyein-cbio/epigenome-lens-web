@@ -1,4 +1,6 @@
-# Prepare backend data on the VPS
+# Deploy and prepare backend data on the VPS
+
+For the public cache-only deployment, see [VPS deployment](VPS_DEPLOYMENT.md). For the separate Cloudflare Access test environment and no-capture checklist, see [BYOK staging](BYOK_STAGING.md).
 
 ## GRCh38 reference for coordinate lookups
 

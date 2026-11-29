@@ -8,9 +8,15 @@ Browser -> Vercel /api/* -> HTTPS public Cloudflare hostname
         -> Docker API 127.0.0.1:8780 (epigenome_lens.query_server)
 ```
 
-The production frontend is `https://epigenome-lens.cc`; `https://epigenome-lens-web.vercel.app` remains an alias. Both exact HTTPS Origins are allowed by [`nginx-loopback.conf`](nginx-loopback.conf). [`vercel.json`](../vercel.json) rewrites their `/api/*` requests to `https://cache.epigenome-lens.cc/api/*`, a Cloudflare Tunnel hostname mapped to `http://127.0.0.1:8781`. Successful rewritten API responses carry `X-Lens-Cache-Origin: cache.epigenome-lens.cc`. The Python module path never appears in the public URL.
+The production frontend is `https://epigenome-lens.cc`; `https://epigenome-lens-web.vercel.app` remains an alias. Both exact HTTPS Origins are allowed by [`nginx-loopback.conf`](nginx-loopback.conf). [`vercel.json`](../vercel.json) rewrites `/api/status`, `/api/suggest`, and `/api/query` for both frontends to `https://cache.epigenome-lens.cc`, a Cloudflare Tunnel hostname mapped to `http://127.0.0.1:8781`. Successful rewritten cache API responses carry `X-Lens-Cache-Origin: cache.epigenome-lens.cc`. The Python module path never appears in the public URL.
 
-Attach the apex `epigenome-lens.cc` to the Vercel **Production** environment in **Settings → Domains** and set the Vercel-assigned record in Cloudflare with **DNS only**. The apex does not point at the Tunnel; the cache API uses its own proxied `cache` DNS name. Do not re-enable zone-wide Bot Fight Mode on the old zone until both frontend hostnames demonstrably use the independent cache origin; keep it off in the new zone for the Vercel server hop.
+### Attach the production custom domain
+
+1. In **Vercel → `epigenome-lens-web` → Settings → Domains**, add `epigenome-lens.cc` to **Production**. The domain serves the current production deployment when verified; do not assign it to a Preview branch.
+2. In **Cloudflare → `epigenome-lens.cc` → DNS → Records**, add the apex record at `@` that Vercel displays, typically an A record. Use **DNS only** and the project-specific target; do not assume the generic Vercel IP. If Vercel requests a TXT ownership record, add it as shown. Wait for valid DNS and HTTPS in Vercel. See [Vercel's custom domain guide](https://vercel.com/docs/domains/set-up-custom-domain).
+3. Keep the old Vercel hostname working while verifying the new page, `/api/status` (`live_available: false`), suggestions, and cache-only graph POSTs for `rs75527207` and `rs752281590` on the new hostname. An unapproved Origin remains `403`. Do not redirect or remove the old hostname during verification.
+
+Do not point the apex at the VPS or Cloudflare Tunnel. The cache API uses its own proxied `cache` hostname, and the [BYOK API](BYOK_RELEASE.md) is a separate protected service, not enabled by adding the frontend domain. Only restore `hyeincho.com`'s Bot Fight Mode after both frontend hostnames are verified against the independent cache origin; keep Bot Fight Mode off on the new zone for the Vercel server hop.
 
 ## Before you start
 
@@ -62,6 +68,31 @@ If you use raw cohort artifacts, preserve the directory layout used by `epigenom
 The TSVs are loaded at startup. After adding or replacing them, run `docker restart epigenome-lens-api` and check that `/api/status` reports the expected cohort size. Only `result.v3.json` entries with schema version `3` are read; legacy JSON files are not migrated or rewritten. Compatible JSON cache entries are read on request and do not require a restart. Neither change requires an image rebuild.
 
 A successful status response or a search hit does not prove that tracks are available. Select at least one public example that has either a compatible JSON cache entry or both required raw artifacts. The cohort search can expose entries without graphs, so restrict the TSVs themselves if you want only a subset to be discoverable.
+
+### Seven-day derived-cache retention
+
+The API treats `cache/variants/<key>/result.v3.json` as expired seven days (168 hours) after its filesystem modification time, even before it is physically deleted. Reading an entry does not extend its lifetime. Keep durable public examples as approved cohort artifacts rather than relying on this cache. The API mount remains read-only. The separate maintenance command deletes only expired regular v3 result files in canonical variant directories; it does not follow symlinks or delete raw artifacts, legacy files, reference data, RPC memos, or directories.
+
+Run a dry run as the deploy user before enabling deletion. The same command with `--apply` deletes eligible files; avoid running it while another process is replacing cache entries.
+
+```bash
+python3 -B -m epigenome_lens.cache_lifecycle --cache-dir "$PWD/cache"
+```
+
+To schedule hourly deletion, install the supplied **user** service and timer from the repository root. Set `EPIGENOME_LENS_CACHE_DIR` to the writable host path mounted read-only at `/cache`, not to a data or RPC memo directory. Run under the deploy user that owns the cache. For checkouts with spaces in the path, keep these values quoted in the environment file.
+
+```bash
+install -d -m 0700 "$HOME/.config/epigenome-lens"
+install -d "$HOME/.config/systemd/user"
+printf 'EPIGENOME_LENS_DIR="%s"\nEPIGENOME_LENS_CACHE_DIR="%s"\n' "$PWD" "$PWD/cache" \
+  > "$HOME/.config/epigenome-lens/cache-prune.env"
+install -m 0644 deploy/epigenome-lens-cache-prune.{service,timer} "$HOME/.config/systemd/user/"
+systemctl --user daemon-reload
+systemctl --user enable --now epigenome-lens-cache-prune.timer
+systemctl --user list-timers epigenome-lens-cache-prune.timer
+```
+
+The user systemd manager must stay running for the timer to run while the deploy user is logged out. If required, have the VPS administrator configure user lingering. Check the pruning log with `journalctl --user -u epigenome-lens-cache-prune.service`.
 
 ## 3. Configure the loopback Nginx proxy
 
@@ -149,10 +180,9 @@ The production [external rewrite](https://vercel.com/docs/routing/rewrites#rewri
 ```json
 {
   "rewrites": [
-    {
-      "source": "/api/:path*",
-      "destination": "https://cache.epigenome-lens.cc/api/:path*"
-    }
+    { "source": "/api/status", "destination": "https://cache.epigenome-lens.cc/api/status" },
+    { "source": "/api/suggest", "destination": "https://cache.epigenome-lens.cc/api/suggest" },
+    { "source": "/api/query", "destination": "https://cache.epigenome-lens.cc/api/query" }
   ]
 }
 ```

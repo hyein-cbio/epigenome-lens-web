@@ -1,6 +1,6 @@
 # AlphaGenome BYOK integration contract
 
-The frontend supports BYOK, but the current cache-only VPS setup does **not** support user API keys. Its [Nginx configuration](nginx-loopback.conf) strips the `X-AlphaGenome-Key` header before forwarding requests to Python. Keep it in cache-only mode until the backend and proxy chain satisfy and pass the checks below. The optional Python runner is not enabled by the production command or image.
+The frontend supports BYOK, but the current cache-only VPS setup does **not** support user API keys. Its [Nginx configuration](nginx-loopback.conf) strips the `X-AlphaGenome-Key` header before forwarding requests to Python. Keep it in cache-only mode until the backend and proxy chain satisfy and pass the checks below. The optional Python runner is not enabled by the production command or image. For Cloudflare Access configuration, logging checks, the promotion gate, and rollback, see the [staging runbook](BYOK_STAGING.md).
 
 ## API
 
