@@ -12,6 +12,7 @@ const LABEL_META = {
 
 let serverStatus = null;
 let tabApiKey = '';
+let activeLiveRequest = null;
 let currentPayload = null;
 let trackMode = 'overlay'; // overlay | delta | ref | alt
 let trackSet = 'core'; // core | observed | all
@@ -92,6 +93,7 @@ function parsePositivePage(raw) {
 
 function beginNavigation() {
   navToken += 1;
+  cancelLiveRequest();
   stopPolling();
   return navToken;
 }
@@ -361,8 +363,15 @@ function resetKeyEditor(editor) {
   error.hidden = true;
 }
 
+function cancelLiveRequest() {
+  const request = activeLiveRequest;
+  activeLiveRequest = null;
+  request?.abort();
+}
+
 function clearTabApiKey() {
   tabApiKey = '';
+  cancelLiveRequest();
   for (const editor of document.querySelectorAll('.byok-editor')) resetKeyEditor(editor);
   syncByokUi();
 }
@@ -398,6 +407,7 @@ function makeKeyEditor({ inline = false } = {}) {
       input.focus();
       return;
     }
+    if (tabApiKey !== candidate) cancelLiveRequest();
     tabApiKey = candidate;
     for (const item of document.querySelectorAll('.byok-editor')) resetKeyEditor(item);
     syncByokUi();
@@ -463,6 +473,8 @@ async function apiGet(path) {
 
 const LIVE_REQUEST_ERROR = 'Live query failed. Verify your AlphaGenome API key or try again later.';
 
+class LiveQueryCancelled extends Error {}
+
 function responseContainsKey(value, apiKey) {
   const pending = [value];
   while (pending.length) {
@@ -491,19 +503,27 @@ async function apiPost(path, body, { apiKey } = {}) {
     body: JSON.stringify(body),
   };
   if (live) {
+    cancelLiveRequest();
+    const request = new AbortController();
+    activeLiveRequest = request;
     options.headers['X-AlphaGenome-Key'] = apiKey;
     // Never follow a redirect or surface an upstream message from a key-bearing request.
     try {
-      const res = await fetch(path, { ...options, redirect: 'error', cache: 'no-store' });
+      const res = await fetch(path, { ...options, redirect: 'error', cache: 'no-store', signal: request.signal });
+      if (request.signal.aborted) throw new LiveQueryCancelled();
       if (!res.ok) {
         if (res.status === 429) return { status: 'error', message: 'Live query rate limit reached. Try again later.' };
         throw new Error(LIVE_REQUEST_ERROR);
       }
       const json = await res.json();
+      if (request.signal.aborted) throw new LiveQueryCancelled();
       if (json?.status !== 'ok' || responseContainsKey(json, apiKey)) throw new Error(LIVE_REQUEST_ERROR);
       return json;
     } catch {
+      if (request.signal.aborted) throw new LiveQueryCancelled();
       throw new Error(LIVE_REQUEST_ERROR);
+    } finally {
+      if (activeLiveRequest === request) activeLiveRequest = null;
     }
   }
   const res = await fetch(path, options);
@@ -1171,6 +1191,10 @@ async function runVariantQuery({ chrom, pos, ref, alt, condition, allowLive, req
   } catch (err) {
     if (token !== navToken) return;
     byId('workspace').hidden = true;
+    if (err instanceof LiveQueryCancelled) {
+      showFeedback(el('p', 'Live query canceled in this tab.', 'hint'));
+      return;
+    }
     showError(useLive ? LIVE_REQUEST_ERROR : err.message, null, useLive ? null : err.payload);
     refreshStatus();
   }

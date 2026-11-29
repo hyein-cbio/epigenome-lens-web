@@ -8,7 +8,7 @@ The frontend supports BYOK, but the current cache-only VPS setup does **not** su
 - A normal `POST /api/query` uses `allow_live: false` and `async_mode: false`. Cached hits, miss previews, suggestions, locus lookup, and status never need a key. The frontend obtains a miss preview before a manual or automatic live request. URL opens and browser history loads are always cache-only.
 - A confirmed miss uses same-origin HTTPS `POST /api/query` with `allow_live: true`, `async_mode: false`, and header `X-AlphaGenome-Key`. The key is never in the JSON body or the URL. The browser will not follow redirects on this request. Recheck the cache on the server before making any upstream call.
 - Live responses are synchronous: return the usual `{"status":"ok", ...}` result or a credential-free HTTP error. Do not return queued jobs or put the credential on a background job that outlives the request. Verify proxy timeouts before advertising availability; a timed-out request must not leave detached work holding the key.
-- The browser keeps the key only in page memory, not in Web Storage or cookies. Clear stops reuse in subsequent requests, but does not revoke the key at Google or recall an already-sent request.
+- The browser keeps the key only in page memory, not in Web Storage or cookies. Clearing or changing the key, starting another query, or leaving the page aborts an in-flight browser request. This does not revoke the key at Google or undo completed work. An external proxy may keep an upstream connection open, so validate disconnect propagation separately before enabling live traffic.
 
 ## Before enabling live traffic
 

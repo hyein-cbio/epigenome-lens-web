@@ -22,6 +22,7 @@ function harness({ reply = () => ({ status: 'ok' }), protocol = 'https:' } = {})
     value: 'EFO:0002067', options: [{ value: 'EFO:0002067' }],
   }]]);
   const context = vm.createContext({
+    AbortController,
     location: { protocol },
     document: { getElementById(id) {
       if (!nodes.has(id)) nodes.set(id, {});
@@ -30,7 +31,7 @@ function harness({ reply = () => ({ status: 'ok' }), protocol = 'https:' } = {})
     sessionStorage: { getItem: (name) => session.get(name), setItem: (name, value) => session.set(name, value) },
     async fetch(path, options) {
       requests.push({ path, options });
-      const result = reply(path, options);
+      const result = await reply(path, options);
       return { ok: !(result.http >= 400), status: result.http || 200, json: async () => result };
     },
     record: (...items) => notices.push(items),
@@ -403,6 +404,40 @@ test('live errors, queued payloads and reflected keys are not surfaced to the UI
     assert.equal(h.requests.length, 1);
     assert.deepEqual(h.notices, [['error', 'Live query failed. Verify your AlphaGenome API key or try again later.']]);
   }
+});
+
+test('clearing the key aborts an in-flight browser request and reports a cancellation', async () => {
+  const h = harness({ reply: (_path, { signal }) => new Promise((_, reject) => {
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+  }) });
+  h.enable();
+  h.setKey();
+  h.context.document.querySelectorAll = () => [];
+  h.run(`el = (_tag, text) => text; showFeedback = (message) => record('status', message);`);
+  const pending = h.run(`runVariantQuery({ ...${JSON.stringify(liveQueryVariant)}, allowLive: true })`);
+  assert.equal(h.requests.length, 1);
+  const { signal } = h.requests[0].options;
+  assert.equal(signal.aborted, false);
+  h.run('clearTabApiKey()');
+  await pending;
+  assert.equal(signal.aborted, true);
+  assert.deepEqual(h.notices, [['status', 'Live query canceled in this tab.']]);
+});
+
+test('new navigation aborts the live request and discards a late response even if fetch resolves', async () => {
+  let replyToLive;
+  const h = harness({ reply: (_path, options) => JSON.parse(options.body).allow_live
+    ? new Promise((resolve) => { replyToLive = resolve; }) : cacheMiss });
+  h.enable();
+  h.setKey();
+  const pending = h.run(`runVariantQuery({ ...${JSON.stringify(liveQueryVariant)}, allowLive: true })`);
+  const { signal } = h.requests[0].options;
+  await h.run(`runTextQuery('rs1', { allowLive: false })`);
+  assert.equal(signal.aborted, true);
+  assert.equal(h.requests[1].options.signal, undefined);
+  replyToLive({ status: 'ok', variant: liveQueryVariant });
+  await pending;
+  assert.deepEqual(h.notices, [['cache miss']]);
 });
 
 test('Clear immediately prevents another live query from reusing the key', async () => {
