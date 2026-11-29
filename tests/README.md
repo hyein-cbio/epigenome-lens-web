@@ -55,15 +55,39 @@ It starts a separate loopback Nginx instance with an ephemeral TLS certificate a
 These checks are opt-in. With only `LENS_TEST_URL` set they validate status and the suggest endpoint. Set the two public example rsIDs to also verify real, non-empty graph data, one AG2-only result and one result with an AG1 cross-check. Use examples present on the target deployment.
 
 ```sh
-LENS_TEST_URL=https://epigenome-lens-web.vercel.app \
-LENS_TEST_ORIGIN=https://epigenome-lens-web.vercel.app \
+LENS_TEST_URL=https://epigenome-lens.cc \
+LENS_TEST_ORIGIN=https://epigenome-lens.cc \
+LENS_TEST_CACHE_ORIGIN=cache.epigenome-lens.cc \
 LENS_TEST_AG2_RSID=rs75527207 \
 LENS_TEST_AG1_RSID=rs752281590 \
+LENS_TEST_MISS_QUERY='chr7:117587806 G>C' \
+LENS_TEST_BYOK=ready \
+LENS_TEST_BYOK_ALIAS=https://epigenome-lens-web.vercel.app \
+LENS_TEST_BYOK_ORIGIN=https://api.epigenome-lens.cc \
 LENS_TEST_PROXY=1 LENS_TEST_WEB=1 \
 python3 -B -m unittest discover -s tests -p 'test_deployed_api.py' -v
 ```
 
-To isolate a failure, point `LENS_TEST_URL` at one hop at a time:
+Use `LENS_TEST_BYOK=closed` instead when verifying a disarmed deployment. The BYOK suite checks that the app status and cache status are independent, the private origin denies anonymous requests, preflight diagnostics are not public, the legacy alias remains cache-only, and invalid requests cannot reach prediction. Its two live-path POSTs are **keyless**; normal runs do not try to exhaust the rate limit. `LENS_TEST_CACHE_ORIGIN` checks the independent cache origin, and `LENS_TEST_MISS_QUERY` expects the known public example to remain a REF-valid cache miss with zero calls. Change that fixture if the example is deliberately cached.
+
+### Optional Vercel rate-limit check
+
+Run this alone, not on a schedule or while other checks are using the same IP. It sends up to eight **keyless** requests to the production live route and stops at `429`. The cache and keyless BYOK status must still work. A rate-limit response can occur sooner if the source IP already used part of its window.
+
+```sh
+LENS_TEST_URL=https://epigenome-lens.cc LENS_TEST_BYOK=ready LENS_TEST_EDGE_RATE_LIMIT=1 \
+python3 -B -m unittest discover -s tests -p 'test_deployed_api.py' -k test_live_rate_limit -v
+```
+
+### Automatic shutdown regression
+
+```sh
+python3 -B -m unittest discover -s tests -p 'test_byok_health_ops.py' -v
+```
+
+This test uses an isolated temporary runtime and a fake verifier, without contacting Production or touching real gates. It checks healthy and transient behavior, automatic closure after two failures, and protection against deleting a replacement gate created by an operator during the checks.
+
+To isolate a deployment failure, point `LENS_TEST_URL` at one hop at a time and leave `LENS_TEST_BYOK`, `LENS_TEST_BYOK_ALIAS`, and `LENS_TEST_BYOK_ORIGIN` unset unless checking the Vercel BYOK path:
 
 | Hop | Settings |
 | --- | --- |
@@ -71,4 +95,4 @@ To isolate a failure, point `LENS_TEST_URL` at one hop at a time:
 | nginx (`http://127.0.0.1:8781` from the VPS) or Cloudflare API hostname | Use the allowed frontend `LENS_TEST_ORIGIN` and `LENS_TEST_PROXY=1`; leave `LENS_TEST_WEB` unset. |
 | Vercel frontend | Use the full command above. `LENS_TEST_WEB=1` checks that the HTML, JS and CSS are served; it does not render the page in a browser. |
 
-The deployed tests send no credentials, never request live computation and do not follow redirects. If Cloudflare challenges a request, the failure names the challenge and includes its Ray ID, rather than treating a challenge page as a valid API response or an expected proxy rejection.
+The deployed tests send no credentials, never trigger provider computation, and do not follow redirects. If Cloudflare challenges a request, the failure names the challenge and includes its Ray ID, rather than treating a challenge page as a valid API response or an expected proxy rejection.
