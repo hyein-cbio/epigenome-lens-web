@@ -15,9 +15,9 @@ This release keeps the production cache independent. It adds `/api/byok/status` 
 | --- | --- |
 | `BYOK_LIVE_CF_CLIENT_ID` | Fresh production-only Service Auth token Client ID for `api.epigenome-lens.cc` |
 | `BYOK_LIVE_CF_CLIENT_SECRET` | Same token's Client Secret |
-| `BYOK_LIVE_SIGNING_KEY` | Private VPS `~/.local/state/epigenome-lens-byok-release/signing-key`; same key in the worker |
-| `BYOK_LIVE_NETWORK_KEY` | Distinct private VPS `~/.local/state/epigenome-lens-byok-release/network-key`; only the Vercel function needs it |
-| `BYOK_CANARY_CODE_SHA256` | Private VPS `~/.local/state/epigenome-lens-byok-release/canary-code.sha256`, not the browser access code |
+| `BYOK_LIVE_SIGNING_KEY` | Private VPS `~/.local/state/epigenome-lens/byok/signing-key`; same key in the worker |
+| `BYOK_LIVE_NETWORK_KEY` | Distinct private VPS `~/.local/state/epigenome-lens/byok/network-key`; only the Vercel function needs it |
+| `BYOK_CANARY_CODE_SHA256` | Private VPS `~/.local/state/epigenome-lens/byok/canary-code.sha256`, not the browser access code |
 
 Set only on Production (not Preview), use Secret, copy the 64 lowercase hex characters without the trailing newline, and do not share the values. The existing rehearsal Access token/signing key are not production credentials. Do not set `BYOK_LIVE_ENABLED` or create `ARMED` until the protected one-attempt canary window is explicitly scheduled. The tester can enter the separate `canary-code` on `/byok-canary.html` before enabling anything. Its authorized, keyless `GET /api/byok/status?preflight=1` must report **PASS — production Service Auth and signed origin verified; canary is closed.** The code is never logged or sent upstream. Do not claim the user BYOK policy was independently verified if only the project owner's assumption is available.
 
@@ -27,6 +27,14 @@ Set only on Production (not Preview), use Secret, copy the 64 lowercase hex char
 2. With the rule enabled, use only keyless requests to check the exact live route is throttled and cache status/search remain available. The authorized diagnostics at `/api/byok/status?preflight=public` verify the signed scope with no provider key. Before activation they should report `preflight_ok: true`, `live_available: false`, `public_flag: false`.
 3. Only when an operator is ready to monitor, install the separate Production flag and schedule the time-bounded public lease. Start with a short public beta window, confirmed cache-only fallback, and no retries. The UI shows **Cache + BYOK Beta** only when the protected origin confirms readiness. Limits are 3 provider-query starts per network group and 12 overall per minute, 2 concurrent; each admitted cache miss can make at most two provider RPCs. Never keep keys or predictions in metrics or logs.
 4. Stop live immediately by removing `PUBLIC_ARMED`; the server stops new dispatch and cancels in-flight provider work. Confirm status closes and unkeyed cache lookups survive, then unset `BYOK_PUBLIC_ENABLED`. Leave `ARMED` absent and never delete the prior canary receipt to publish the beta.
+
+## Source checkout and installed runtime
+
+Edit only the `main` checkout. [`byok_ops/prepare-runtime.sh`](byok_ops/prepare-runtime.sh) copies the worker, launchers, verifier, and Nginx/systemd templates from an approved **Git commit** into `~/.local/state/epigenome-lens/byok/runtime/<commit>/`. Supply the pinned local Docker image ID separately; the copy does not rebuild the image, deploy, or alter activation controls. Runtime files are read-only and have a checksum manifest. Do not edit a runtime bundle in place.
+
+The private BYOK directory also keeps `repo.path` (the checkout that supplies read-only `data/` and `cache/` mounts), `runtime.commit` (the installed bundle), and `production.commit` (the verified Vercel commit). A Git push does not upgrade the pinned worker image. Keep keys, status-only logs, leases, and the spent receipt in this private directory, outside the repo. The installed Nginx unit uses the same directory as its prefix.
+
+For a closed health check, use the pinned `public-beta.sh dry-run`. Use `public-beta.sh close` to check a cache-only rollback. `run-worker.sh` refuses to replace an existing container. Packaging, switching a runtime bundle, and opening a beta are separate operator actions; do not edit selectors beneath a running deployment.
 
 ## Test and rollback
 
