@@ -166,7 +166,45 @@ a:hover { text-decoration: underline; text-underline-offset: 0.2em; }
   border-radius: 999px;
   white-space: nowrap;
 }
-.masthead-actions { display: flex; align-items: center; gap: 9px; }
+.masthead-actions { position: relative; display: flex; align-items: center; gap: 9px; }
+.byok-trigger {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 9px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: 0.77rem;
+  font-weight: 650;
+  list-style: none;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.byok-trigger::-webkit-details-marker { display: none; }
+.byok-trigger:hover, .byok-settings[open] .byok-trigger { border-color: var(--ag2); color: var(--ink); }
+.byok-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+.byok-settings[data-key-set] .byok-dot { background: var(--pos); box-shadow: 0 0 0 3px var(--pos-soft); }
+.byok-popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 55;
+  width: min(365px, calc(100vw - 24px));
+  padding: 14px;
+  box-shadow: var(--shadow-lg);
+}
+.byok-editor { display: grid; gap: 8px; min-width: 0; }
+.byok-editor p { margin: 0; }
+.byok-editor a, .site-footer a { text-decoration: underline; text-underline-offset: 2px; }
+.byok-inline { padding: 12px; margin-top: 12px; border: 1px solid var(--line); border-radius: var(--radius-md); }
+.byok-field { display: grid; gap: 5px; font-size: 0.79rem; font-weight: 650; }
+.byok-field .byok-key-input { width: 100%; min-width: 0; }
+.byok-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.byok-actions .primary-btn { width: auto; }
+.byok-policy { color: var(--ink-2); }
+.byok-error { color: var(--neg); }
 
 .status-pill, .api-pill, .icon-btn {
   display: inline-flex;
@@ -508,6 +546,7 @@ html[data-theme-mode="system"] .theme-trigger .icon-system { display: block; }
   user-select: none;
 }
 .auto-live-toggle input { accent-color: var(--ag2); margin: 0; }
+.auto-live-toggle:has(input:disabled) { cursor: default; opacity: 0.7; }
 
 /* ── Server Cache Drawer ──────────────────────────────────────────── */
 .cache-drawer { margin-top: 14px; padding: 18px 20px; }
@@ -1075,4 +1114,8 @@ html[data-theme-mode="system"] .theme-trigger .icon-system { display: block; }
   .search-row { flex-direction: column; }
   .primary-btn { width: 100%; }
   .kbd-hint { display: none; }
+}
+@media (max-width: 460px) {
+  .masthead-actions { gap: 4px; }
+  #queue-pill-text { display: none; }
 }

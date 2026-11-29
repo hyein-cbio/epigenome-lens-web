@@ -35,6 +35,10 @@
           <span id="queue-pill-text">Queue: idle</span>
         </button>
         <span class="api-pill" id="api-status-pill" hidden>Checking…</span>
+        <details class="byok-settings" id="byok-settings">
+          <summary class="byok-trigger" aria-label="AlphaGenome API key settings">API key <span class="byok-dot" aria-hidden="true"></span></summary>
+          <div class="panel byok-popover" id="byok-header-editor"></div>
+        </details>
         <div class="theme-picker" id="theme-picker">
           <button id="theme-toggle" class="theme-trigger" type="button" aria-label="Theme: System" aria-haspopup="menu" aria-expanded="false" aria-controls="theme-menu">
             <svg class="theme-icon icon-light" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -115,8 +119,8 @@
 
           <div class="query-subrow" id="query-subrow">
             <div class="example-strip" id="example-strip" aria-label="Quick example queries"></div>
-            <label class="auto-live-toggle" title="Skip confirmation dialog on cache miss">
-              <input id="auto-live" type="checkbox">
+            <label class="auto-live-toggle" title="Run on a confirmed cache miss using the key set for this page">
+              <input id="auto-live" type="checkbox" disabled>
               <span>Auto-run on cache miss</span>
             </label>
           </div>
@@ -285,8 +289,27 @@
 
     <footer class="site-footer">
       <p>GRCh38 · 1-based inclusive · Research explorer · Does not estimate clinical risk or measured ALT effects. Epigenome Lens does not train or fine-tune models on your queries or predictions.</p>
-      <p>AlphaGenome was developed by Google DeepMind. <a href="https://github.com/google-deepmind/alphagenome#license-and-disclaimer">AlphaGenome API client</a> © 2024 Google LLC · <a href="https://alphagenome.google/terms">Terms of Service</a></p>
+      <p><a href="https://github.com/hyein-cbio/epigenome-lens-web">Open-source project</a> · Cached queries require no API key. BYOK mode requires no Epigenome Lens account; its API-key policy is request-time use in server memory only, with no server-side key storage.</p>
+      <p>AlphaGenome was developed by Google DeepMind. <a href="https://github.com/google-deepmind/alphagenome#license-and-disclaimer">AlphaGenome API client</a> © 2024 Google LLC · <a href="https://alphagenome.google/terms">Terms of Service</a> · <a href="https://deepmind.google.com/science/alphagenome/output-terms">Output Terms of Use</a>: non-commercial research only; not for training machine-learning models or making clinical decisions.</p>
     </footer>
   </main>
+
+  <template id="byok-editor-template">
+    <div class="byok-editor">
+      <p class="byok-status hint" role="status"></p>
+      <label class="byok-field">
+        <span>AlphaGenome API key</span>
+        <input class="mini-input byok-key-input" type="password" autocomplete="off" spellcheck="false" autocapitalize="off" maxlength="512" disabled>
+      </label>
+      <div class="byok-actions">
+        <button class="ghost-btn byok-reveal" type="button" aria-pressed="false" disabled>Show</button>
+        <button class="primary-btn byok-save" type="button" disabled>Use this key</button>
+        <button class="ghost-btn byok-clear" type="button" disabled>Clear</button>
+      </div>
+      <p class="byok-error hint" role="alert" hidden></p>
+      <p class="hint byok-policy">When BYOK is enabled, your AlphaGenome API key is used only transiently in server memory to execute your request and is never stored on disk, in a database, or in logs. The browser keeps the key in this page’s memory until you reload, leave, or clear it.</p>
+      <p class="hint"><a href="https://github.com/hyein-cbio/epigenome-lens-web">Inspect the project source</a> · <a href="https://alphagenome.google/api">Get an AlphaGenome API key</a></p>
+    </div>
+  </template>
 </body>
 </html>

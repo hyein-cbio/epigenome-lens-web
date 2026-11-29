@@ -11,6 +11,7 @@ const LABEL_META = {
 };
 
 let serverStatus = null;
+let tabApiKey = '';
 let currentPayload = null;
 let trackMode = 'overlay'; // overlay | delta | ref | alt
 let trackSet = 'core'; // core | observed | all
@@ -287,6 +288,143 @@ function initTheme() {
   });
 }
 
+/* ── Bring your own AlphaGenome key ────────────────────────────────── */
+function byokReady(status = serverStatus) {
+  return location.protocol === 'https:' && status?.live_available === true
+    && (status.byok_enabled === true || status.live_mode === 'byok');
+}
+
+function syncByokUi() {
+  const ready = byokReady();
+  const keySet = Boolean(tabApiKey);
+  const settings = byId('byok-settings');
+  const autoLive = byId('auto-live');
+  const apiPill = byId('api-status-pill');
+  settings.toggleAttribute('data-key-set', keySet);
+  settings.querySelector('summary').setAttribute('aria-label', `AlphaGenome API key settings: ${keySet ? 'key set' : 'no key set'}`);
+  autoLive.disabled = !ready || !keySet;
+  if (autoLive.disabled) autoLive.checked = false;
+  apiPill.className = `api-pill ${ready ? 'live' : 'offline'}`;
+  apiPill.textContent = ready ? 'Cache + BYOK Live' : serverStatus ? 'Cache Only' : 'BYOK Unavailable';
+  apiPill.hidden = false;
+
+  for (const editor of document.querySelectorAll('.byok-editor')) {
+    editor.querySelector('.byok-status').textContent = keySet
+      ? (ready ? 'Key set for this page.' : 'Key set for this page; live queries unavailable.')
+      : (ready ? 'No key set. Cached queries are available without a key.' : 'Live BYOK is unavailable on this deployment.');
+    editor.querySelector('.byok-key-input').disabled = !ready;
+    editor.querySelector('.byok-reveal').disabled = !ready;
+    editor.querySelector('.byok-save').disabled = !ready;
+    editor.querySelector('.byok-clear').disabled = !keySet && !editor.querySelector('.byok-key-input').value;
+  }
+
+  const runBtn = byId('confirm-live-query-btn');
+  if (runBtn) {
+    runBtn.disabled = !ready || runBtn.dataset.liveAllowed === 'false';
+    runBtn.textContent = runBtn.disabled ? 'Live BYOK Unavailable' : keySet ? runBtn.dataset.runLabel : 'Set an API key to run live';
+  }
+}
+
+function resetKeyEditor(editor) {
+  const input = editor.querySelector('.byok-key-input');
+  const reveal = editor.querySelector('.byok-reveal');
+  const error = editor.querySelector('.byok-error');
+  input.value = '';
+  input.type = 'password';
+  reveal.textContent = 'Show';
+  reveal.setAttribute('aria-pressed', 'false');
+  error.textContent = '';
+  error.hidden = true;
+}
+
+function clearTabApiKey() {
+  tabApiKey = '';
+  for (const editor of document.querySelectorAll('.byok-editor')) resetKeyEditor(editor);
+  syncByokUi();
+}
+
+function makeKeyEditor({ inline = false } = {}) {
+  const editor = byId('byok-editor-template').content.firstElementChild.cloneNode(true);
+  if (inline) editor.classList.add('byok-inline');
+  const input = editor.querySelector('.byok-key-input');
+  const reveal = editor.querySelector('.byok-reveal');
+  const save = editor.querySelector('.byok-save');
+  const clear = editor.querySelector('.byok-clear');
+  const error = editor.querySelector('.byok-error');
+  input.addEventListener('input', () => {
+    error.hidden = true;
+    clear.disabled = !tabApiKey && !input.value;
+  });
+  reveal.addEventListener('click', () => {
+    const show = input.type === 'password';
+    input.type = show ? 'text' : 'password';
+    reveal.textContent = show ? 'Hide' : 'Show';
+    reveal.setAttribute('aria-pressed', String(show));
+  });
+  save.addEventListener('click', () => {
+    if (!byokReady()) return;
+    const candidate = input.value.trim();
+    if (!/^[!-~]{1,512}$/.test(candidate)) {
+      error.textContent = 'Enter a valid API key without spaces.';
+      error.hidden = false;
+      input.focus();
+      return;
+    }
+    tabApiKey = candidate;
+    for (const item of document.querySelectorAll('.byok-editor')) resetKeyEditor(item);
+    syncByokUi();
+    const runBtn = inline && byId('confirm-live-query-btn');
+    if (runBtn && !runBtn.disabled) runBtn.focus();
+  });
+  input.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      save.click();
+    }
+  });
+  clear.addEventListener('click', () => {
+    clearTabApiKey();
+    if (!input.disabled) input.focus();
+  });
+  return editor;
+}
+
+function initByok() {
+  const settings = byId('byok-settings');
+  const editor = makeKeyEditor();
+  byId('byok-header-editor').append(editor);
+  settings.addEventListener('toggle', () => {
+    if (!settings.open) {
+      resetKeyEditor(editor);
+      syncByokUi();
+    }
+  });
+  document.addEventListener('click', (event) => {
+    if (settings.open && !settings.contains(event.target)) settings.open = false;
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && settings.open) {
+      const restoreFocus = settings.contains(document.activeElement);
+      settings.open = false;
+      if (restoreFocus) settings.querySelector('summary').focus();
+    }
+  });
+  // A page restored from the back/forward cache must not keep the key.
+  window.addEventListener('pagehide', clearTabApiKey);
+  syncByokUi();
+}
+
+function focusKeyEditor() {
+  const inlineInput = document.querySelector('#feedback-area .byok-key-input');
+  if (inlineInput && !inlineInput.disabled) inlineInput.focus();
+  else {
+    const settings = byId('byok-settings');
+    settings.open = true;
+    const input = settings.querySelector('.byok-key-input');
+    if (!input.disabled) input.focus();
+  }
+}
+
 /* ── API Helpers ──────────────────────────────────────────────────── */
 async function apiGet(path) {
   const res = await fetch(path);
@@ -295,15 +433,52 @@ async function apiGet(path) {
   return json;
 }
 
-async function apiPost(path, body) {
-  const res = await fetch(path, {
+const LIVE_REQUEST_ERROR = 'Live query failed. Verify your AlphaGenome API key or try again later.';
+
+function responseContainsKey(value, apiKey) {
+  const pending = [value];
+  while (pending.length) {
+    const item = pending.pop();
+    if (typeof item === 'string' && item.includes(apiKey)) return true;
+    if (!item || typeof item !== 'object') continue;
+    for (const [name, field] of Object.entries(item)) {
+      if (name.includes(apiKey)) return true;
+      pending.push(field);
+    }
+  }
+  return false;
+}
+
+async function apiPost(path, body, { apiKey } = {}) {
+  const live = body.allow_live === true;
+  if (live && (path !== '/api/query' || body.async_mode !== false || !byokReady() || !apiKey || apiKey !== tabApiKey)) {
+    throw new Error('Live queries require an API key and an HTTPS BYOK-enabled deployment.');
+  }
+  const options = {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       'X-Client-Session': clientSessionId(),
     },
     body: JSON.stringify(body),
-  });
+  };
+  if (live) {
+    options.headers['X-AlphaGenome-Key'] = apiKey;
+    // Never follow a redirect or surface an upstream message from a key-bearing request.
+    try {
+      const res = await fetch(path, { ...options, redirect: 'error', cache: 'no-store' });
+      if (!res.ok) {
+        if (res.status === 429) return { status: 'error', message: 'Live query rate limit reached. Try again later.' };
+        throw new Error(LIVE_REQUEST_ERROR);
+      }
+      const json = await res.json();
+      if (json?.status !== 'ok' || responseContainsKey(json, apiKey)) throw new Error(LIVE_REQUEST_ERROR);
+      return json;
+    } catch {
+      throw new Error(LIVE_REQUEST_ERROR);
+    }
+  }
+  const res = await fetch(path, options);
   const json = await res.json();
   if (!res.ok) {
     const err = new Error(json.message || `HTTP ${res.status}`);
@@ -318,14 +493,12 @@ async function apiPost(path, body) {
 async function refreshStatus() {
   try {
     serverStatus = await apiGet('/api/status');
-    const apiPill = byId('api-status-pill');
-    apiPill.className = `api-pill ${serverStatus.live_available ? 'live' : 'offline'}`;
-    apiPill.textContent = serverStatus.live_available ? 'Live AG2+AG1 Ready' : 'Cache Only';
-    apiPill.hidden = Boolean(serverStatus.live_available);
+    syncByokUi();
     renderExamples();
     if (serverStatus.queue) renderQueueTelemetry(serverStatus.queue);
-  } catch (err) {
-    console.error(err);
+  } catch {
+    serverStatus = null;
+    syncByokUi();
   }
 }
 
@@ -711,7 +884,7 @@ function showCacheMissCard(res) {
   const planHeader = el('div', undefined, 'rpc-plan-head');
   planHeader.append(
     el('span', `Expected Live API Calls (${condName}): ${plan.expected_prediction_rpcs} API calls total`, 'sub-label'),
-    el('span', 'Cached permanently on server once complete', 'hint'),
+    el('span', 'Key and query results are handled separately', 'hint'),
   );
   const pills = el('div', undefined, 'rpc-plan-pills');
   for (const step of plan.breakdown) {
@@ -727,20 +900,19 @@ function showCacheMissCard(res) {
   if (plan.mlp_note) {
     planBox.append(el('p', plan.mlp_note, 'hint'));
   }
-  card.append(planBox);
+  card.append(planBox, makeKeyEditor({ inline: true }));
 
   const actions = el('div', undefined, 'feedback-actions');
   if (res.locus) actions.append(sequenceRibbon(res.locus, v.alt));
 
-  const runBtn = el('button', `Run Live AlphaGenome Query (${condName} · ${plan.expected_prediction_rpcs} API calls)`, 'primary-btn');
+  const runBtn = el('button', undefined, 'primary-btn');
   runBtn.type = 'button';
   runBtn.id = 'confirm-live-query-btn';
-  runBtn.disabled = !res.live_available;
-  if (!res.live_available) {
-    runBtn.textContent = 'Live API Unavailable (Offline / STOP active)';
-  } else {
-    runBtn.addEventListener('click', () => runVariantQuery({ chrom: v.chrom, pos: v.pos, ref: v.ref, alt: v.alt, condition: cond, allowLive: true }));
-  }
+  runBtn.dataset.runLabel = `Run Live AlphaGenome Query (${condName} · ${plan.expected_prediction_rpcs} API calls)`;
+  runBtn.dataset.liveAllowed = String(res.live_available !== false);
+  runBtn.addEventListener('click', () => {
+    runVariantQuery({ chrom: v.chrom, pos: v.pos, ref: v.ref, alt: v.alt, condition: cond, allowLive: true });
+  });
 
   const cancelBtn = el('button', 'Cancel (0 API calls)', 'ghost-btn');
   cancelBtn.type = 'button';
@@ -753,6 +925,7 @@ function showCacheMissCard(res) {
   actions.append(runBtn, cancelBtn);
   card.append(actions);
   showFeedback(card);
+  syncByokUi();
 }
 
 function showLocusPrompt(loc) {
@@ -915,12 +1088,11 @@ async function runTextQuery(text, { allowLive, condition, requestedTrackId = nul
   const token = beginNavigation();
   const cond = condition || getSelectedCondition();
   syncConditionUi(cond);
-  const useLive = allowLive !== undefined ? allowLive : byId('auto-live').checked;
-  showLoading(useLive ? `Submitting AlphaGenome query (${getConditionLabel(cond)}) for ${q}…` : `Looking up ${q} (${getConditionLabel(cond)})…`);
+  showLoading(`Looking up ${q} (${getConditionLabel(cond)})…`);
   try {
-    const res = await apiPost('/api/query', { query: q, condition: cond, allow_live: useLive, async_mode: useLive });
+    const res = await apiPost('/api/query', { query: q, condition: cond, allow_live: false, async_mode: false });
     if (token !== navToken) return;
-    handleQueryResponse(res, { requestedTrackId, requestedPage, fromHistory, token });
+    handleQueryResponse(res, { requestedTrackId, requestedPage, fromHistory, token, autoRun: allowLive !== false });
   } catch (err) {
     if (token !== navToken) return;
     byId('workspace').hidden = true;
@@ -930,34 +1102,38 @@ async function runTextQuery(text, { allowLive, condition, requestedTrackId = nul
 }
 
 async function runVariantQuery({ chrom, pos, ref, alt, condition, allowLive, requestedTrackId = null, fromHistory = false }) {
+  const useLive = allowLive === true;
+  if (useLive && !byokReady()) return;
+  if (useLive && !tabApiKey) {
+    focusKeyEditor();
+    return;
+  }
   hideSuggest();
   const token = beginNavigation();
   const cond = condition || getSelectedCondition();
   syncConditionUi(cond);
-  const useLive = allowLive !== undefined ? allowLive : byId('auto-live').checked;
   byId('query-input').value = `${chrom}:${pos} ${ref}>${alt}`;
   byId('clear-input').hidden = false;
   showLoading(
     useLive
-      ? `Queueing live AlphaGenome (${getConditionLabel(cond)} · AG2 + AG1) for ${chrom}:${integer.format(pos)} ${ref}>${alt}…`
+      ? `Running live AlphaGenome (${getConditionLabel(cond)}) for ${chrom}:${integer.format(pos)} ${ref}>${alt}…`
       : `Loading ${chrom}:${integer.format(pos)} ${ref}>${alt} (${getConditionLabel(cond)})…`,
   );
   try {
-    const res = await apiPost('/api/query', { chrom, pos, ref, alt, condition: cond, allow_live: useLive, async_mode: useLive });
+    const res = await apiPost('/api/query', { chrom, pos, ref, alt, condition: cond, allow_live: useLive, async_mode: false },
+      { apiKey: useLive ? tabApiKey : undefined });
     if (token !== navToken) return;
-    handleQueryResponse(res, { requestedTrackId, fromHistory, token });
-    if (res.status === 'ok' && res.cache && res.cache.tier === 'live_cached') {
-      refreshStatus();
-    }
+    handleQueryResponse(res, { requestedTrackId, fromHistory, token, autoRun: allowLive === undefined });
+    if (useLive && res.status === 'ok') refreshStatus();
   } catch (err) {
     if (token !== navToken) return;
     byId('workspace').hidden = true;
-    showError(err.message, null, err.payload);
+    showError(useLive ? LIVE_REQUEST_ERROR : err.message, null, useLive ? null : err.payload);
     refreshStatus();
   }
 }
 
-function handleQueryResponse(res, { requestedTrackId = null, requestedPage = 1, fromHistory = false, token = navToken } = {}) {
+function handleQueryResponse(res, { requestedTrackId = null, requestedPage = 1, fromHistory = false, token = navToken, autoRun = false } = {}) {
   if (token !== navToken) return;
   if (res.status === 'queued' || res.status === 'running') {
     byId('workspace').hidden = true;
@@ -991,8 +1167,13 @@ function handleQueryResponse(res, { requestedTrackId = null, requestedPage = 1, 
     return;
   }
   byId('workspace').hidden = true;
-  if (res.status === 'cache_miss') showCacheMissCard(res);
-  else if (res.status === 'ref_mismatch') showError(res.message, res.locus);
+  if (res.status === 'cache_miss') {
+    if (autoRun && !fromHistory && res.live_available !== false && byokReady() && tabApiKey && byId('auto-live').checked) {
+      const { chrom, pos, ref, alt, condition } = res.variant;
+      return runVariantQuery({ chrom, pos, ref, alt, condition: condition || res.condition?.curie, allowLive: true, requestedTrackId });
+    }
+    showCacheMissCard(res);
+  } else if (res.status === 'ref_mismatch') showError(res.message, res.locus);
   else if (res.status === 'locus_prompt') showLocusPrompt(res.locus);
   else if (res.status === 'gene_matches') showGeneMatches(res, { requestedPage, syncUrl: !fromHistory });
   else showError(res.message || 'Unexpected response.');
@@ -2345,6 +2526,7 @@ function loadFromUrl() {
 
 async function boot() {
   initTheme();
+  initByok();
   bindEvents();
   await refreshStatus();
   loadFromUrl();
