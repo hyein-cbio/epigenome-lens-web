@@ -4,17 +4,18 @@ from http.client import HTTPConnection, RemoteDisconnected
 import json
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 from threading import Thread
 import unittest
 from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'deploy'))
-from byok_live_origin import Replay, make_release, sign
+from byok_live_origin import CanaryReceipt, Replay, lease_armed, make_release, sign
 from epigenome_lens.query_server import make_http_server
 
 SECRET = b'de' * 32
 KEY = 'placeholder-request-key-unit-test'
-VARIANT = {'chrom': 'chr7', 'pos': 117587806, 'ref': 'G', 'alt': 'A', 'condition': 'EFO:0002067'}
+VARIANT = {'chrom': 'chr7', 'pos': 117587806, 'ref': 'G', 'alt': 'C', 'condition': 'EFO:0002067'}
 BODY = json.dumps({**VARIANT, 'allow_live': True, 'async_mode': False}, separators=(',', ':')).encode()
 TIME = '1700000000'
 
@@ -62,6 +63,19 @@ def worker(handler):
 
 
 class OriginTest(unittest.TestCase):
+    def test_lease_is_bounded_disarmed_by_default_and_reuses_global_stop(self):
+        with TemporaryDirectory() as root:
+            arm, stop = Path(root) / 'ARMED', Path(root) / 'alphagenome-v2.STOP'
+            self.assertFalse(lease_armed(arm, stop=stop, clock=lambda: 1000))
+            for value in ('invalid', '999', '2801'):
+                arm.write_text(value)
+                self.assertFalse(lease_armed(arm, stop=stop, clock=lambda: 1000))
+            arm.write_text('2800')
+            self.assertTrue(lease_armed(arm, stop=stop, clock=lambda: 1000))
+            self.assertFalse(lease_armed(arm, stop=stop, clock=lambda: 2800))
+            stop.touch()
+            self.assertFalse(lease_armed(arm, stop=stop, clock=lambda: 1000))
+
     def test_closed_gate_unsigned_expired_tampered_and_replayed(self):
         def no_provider(*args, **kwargs): self.fail('provider must not run')
         engine = Engine()
@@ -96,6 +110,24 @@ class OriginTest(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertTrue(data['cache']['cache_hit'])
         self.assertEqual(fired, [VARIANT] * 3)
+
+    def test_real_worker_mode_restricts_variant_and_persists_one_use_across_restarts(self):
+        calls = []
+        def stub(*args, **kwargs):
+            calls.append('called')
+            return {'status': 'ok'}
+        with TemporaryDirectory() as root:
+            marker = Path(root) / 'spent'
+            for restart in (False, True):
+                handler = make_release(Engine(), stub, SECRET, lambda: True, receipt=CanaryReceipt(marker), wall=lambda: int(TIME))
+                with worker(handler) as req:
+                    self.assertEqual(req(headers=signed())[1]['live_available'], not restart)
+                    wrong = BODY.replace(b'"alt":"C"', b'"alt":"T"')
+                    self.assertEqual(req('POST','/api/query',signed('POST','/api/query',body=wrong,key=KEY),wrong)[0], 400)
+                    self.assertEqual(req('POST','/api/query',signed('POST','/api/query',body=BODY,key=KEY),BODY)[0], 429 if restart else 200)
+                    self.assertFalse(req(headers=signed())[1]['live_available'])
+                self.assertEqual(marker.read_bytes(), b'')
+            self.assertEqual(calls, ['called'])
 
     def test_switch_off_is_seen_by_in_flight_provider(self):
         active = [True]

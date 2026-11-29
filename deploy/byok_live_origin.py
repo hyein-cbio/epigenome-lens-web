@@ -4,6 +4,7 @@ from hashlib import sha256
 from hmac import compare_digest, digest
 from io import BytesIO
 import json
+import os
 from pathlib import Path
 from re import fullmatch
 from threading import Lock
@@ -15,6 +16,41 @@ from epigenome_lens.query_server import LIVE_KEY, QueryEngine, make_handler, mak
 
 SKEW = 30
 HEADER_NAMES = ('Time', 'Nonce', 'Bucket', 'Signature')
+CANARY = {'chrom': 'chr7', 'pos': 117587806, 'ref': 'G', 'alt': 'C', 'condition': 'EFO:0002067'}
+
+
+class CanaryReceipt:
+    """Persist an empty spent marker, never a key, IP, query or prediction."""
+    def __init__(self, path):
+        self.path = Path(path)
+
+    def available(self):
+        return self.path.parent.is_dir() and not self.path.exists() and not self.path.is_symlink()
+
+    def claim(self):
+        try:
+            fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            parent = os.open(self.path.parent, os.O_DIRECTORY | os.O_RDONLY)
+            try:
+                os.fsync(parent)
+            finally:
+                os.close(parent)
+        except OSError:
+            # If a receipt was created but could not be committed, do not dispatch.
+            return False
+        return True
+
+
+def lease_armed(marker, *, stop=STOP_FILE, clock=time):
+    try:
+        expires = int(marker.read_text().strip())
+        return 0 < expires - clock() <= 1800 and not stop.exists()
+    except (OSError, ValueError):
+        return False
 
 
 def sign(secret, stamp, nonce, method, target, bucket, body, key):
@@ -42,7 +78,7 @@ class Replay:
             return True
 
 
-def make_release(engine, provider, secret, armed, *, admission=None, replay=None, wall=time):
+def make_release(engine, provider, secret, armed, *, admission=None, replay=None, receipt=None, wall=time):
     admission = admission if admission is not None else Admission()
     replay = replay if replay is not None else Replay()
 
@@ -64,7 +100,7 @@ def make_release(engine, provider, secret, armed, *, admission=None, replay=None
         def do_GET(self):
             if not self._enforce_local_client():
                 return
-            enabled = armed()
+            enabled = armed() and (receipt is None or receipt.available())
             self._send_json({'live_available': enabled, 'live_mode': 'byok' if enabled else 'off',
                              'live_manual_only': True, 'live_profile': PROFILE})
 
@@ -123,7 +159,8 @@ def make_release(engine, provider, secret, armed, *, admission=None, replay=None
                 try:
                     variant = json.loads(body)
                     if (not isinstance(variant, dict) or set(variant) != {'chrom', 'pos', 'ref', 'alt', 'condition', 'allow_live', 'async_mode'}
-                            or variant['allow_live'] is not True or variant['async_mode'] is not False):
+                            or variant['allow_live'] is not True or variant['async_mode'] is not False
+                            or (receipt is not None and any(variant[k] != v for k, v in CANARY.items()))):
                         raise ValueError()
                 except (UnicodeError, ValueError):
                     self._send_json({'status': 'error'}, 400)
@@ -140,6 +177,8 @@ def make_release(engine, provider, secret, armed, *, admission=None, replay=None
                 self.retry_after = retry
                 return self._send_json({'status': 'error', 'message': 'Live query rate limit reached.'}, 429)
             try:
+                if receipt is not None and (not armed() or not receipt.claim()):
+                    return self._send_json({'status': 'error', 'message': 'Canary already used or unavailable.'}, 429)
                 return super()._send_query_result(result, allow_live=allow_live)
             finally:
                 release()
@@ -156,8 +195,9 @@ if __name__ == '__main__':
     provider = make_live_provider(engine.fasta_path)
 
     def armed():
-        # Reuse the provider/archived v2 STOP marker instead of adding another stop file.
-        return (state / 'ARMED').is_file() and not STOP_FILE.exists()
+        # The lease expires without a redeploy; the existing global STOP still wins.
+        return lease_armed(state / 'ARMED')
 
-    with make_http_server('127.0.0.1', 18889, make_release(engine, provider, secret, armed)) as server:
+    receipt = CanaryReceipt('/byok-receipts/spent')
+    with make_http_server('127.0.0.1', 18889, make_release(engine, provider, secret, armed, receipt=receipt)) as server:
         server.serve_forever()

@@ -5,15 +5,18 @@ import { makeHandler, networkGroup } from '../lib/byok-live.mjs';
 
 const PUBLIC = 'https://epigenome-lens.cc';
 const KEY = 'placeholder-request-key-for-unit-test';
-const DATA = { chrom: 'chr7', pos: 117587806, ref: 'G', alt: 'A', condition: 'EFO:0002067', allow_live: true, async_mode: false };
+const CANARY_CODE = 'd0'.repeat(32);
+const DATA = { chrom: 'chr7', pos: 117587806, ref: 'G', alt: 'C', condition: 'EFO:0002067', allow_live: true, async_mode: false };
 const ENV = { VERCEL_ENV: 'production', VERCEL_GIT_COMMIT_REF: 'main', BYOK_LIVE_ENABLED: '1', BYOK_LIVE_CF_CLIENT_ID: 'test-id',
-  BYOK_LIVE_CF_CLIENT_SECRET: 'test-only-access-token', BYOK_LIVE_SIGNING_KEY: 'a1'.repeat(32), BYOK_LIVE_NETWORK_KEY: 'b1'.repeat(32) };
+  BYOK_LIVE_CF_CLIENT_SECRET: 'test-only-access-token', BYOK_LIVE_SIGNING_KEY: 'a1'.repeat(32), BYOK_LIVE_NETWORK_KEY: 'b1'.repeat(32),
+  BYOK_CANARY_CODE_SHA256: createHash('sha256').update(CANARY_CODE).digest('hex') };
 const READY = { live_available: true, live_mode: 'byok', live_manual_only: true, live_profile: 'ag2_k562' };
 const RESULT = { status: 'ok', ag2: { tracks_bundle: { tracks: [{}] } }, ag1: null, condition: { mlp_applicable: false },
   cache: { tier: 'byok_live', cache_hit: false, api_calls: 2, rpc: { retries: 0 } } };
 function outgoing({ key = KEY, origin = PUBLIC, url = PUBLIC + '/api/byok/live', body = DATA, extra } = {}) {
   return new Request(url, { method: 'POST', body: JSON.stringify(body), headers: { Origin: origin,
-    'Content-Type': 'application/json', 'x-vercel-forwarded-for': '2001:db8::5', 'X-AlphaGenome-Key': key, ...extra } });
+    'Content-Type': 'application/json', 'x-vercel-forwarded-for': '2001:db8::5', 'X-AlphaGenome-Key': key,
+    'X-Lens-Canary-Access': CANARY_CODE, ...extra } });
 }
 const reply = (value, status = 200, extra = {}) => Response.json(value, { status, headers: { 'Cache-Control': 'private, no-store',
   'X-Lens-Byok-Origin': 'signed-live-v1', ...extra } });
@@ -26,8 +29,12 @@ test('fail closed unless active production and canonical host; wrong payload/key
     assert.equal((await makeHandler('live', env, noFetch)(outgoing())).status, 503);
   }
   const handler = makeHandler('live', ENV, noFetch);
+  assert.equal((await handler(outgoing({extra: {'X-Lens-Canary-Access': '0'.repeat(64)}}))).status, 403);
+  const hidden = makeHandler('status', ENV, noFetch);
+  assert.deepEqual(await (await hidden(new Request(PUBLIC+'/api/byok/status'))).json(), { live_available: false });
   for (const [opts, status] of [[{url: 'https://epigenome-lens-web.vercel.app/api/byok/live'}, 503], [{origin: 'https://other.invalid'}, 400],
     [{key: 'synthetic-byok-preview-fixture'}, 401], [{body: {...DATA, api_key: KEY}}, 400], [{body: {...DATA, allow_live: false}}, 400],
+    [{body: {...DATA, alt: 'T'}}, 400],
     [{extra: {'x-vercel-forwarded-for':'invalid', 'X-Forwarded-For':'192.0.2.1'}}, 503]]) {
     assert.equal((await handler(outgoing(opts))).status, status);
   }
@@ -41,7 +48,7 @@ test('status is keyless and cannot be enabled by the Mock or cached origin', asy
       assert.equal(o.headers['X-AlphaGenome-Key'], undefined);
       assert.equal(o.headers['X-Lens-Live-Bucket'], '-');
       return reply(READY, 200, extra);
-    })(new Request(PUBLIC+'/api/byok/status'));
+    })(new Request(PUBLIC+'/api/byok/status',{headers:{'X-Lens-Canary-Access':CANARY_CODE}}));
     assert.equal((await r.json()).live_available, enabled);
   }
 });
@@ -62,7 +69,7 @@ test('live request signs a nonce, body, network group and key; no user headers o
       .update(['lens/byok/live/v1','1700000000',nonce,'POST','/api/query',bucket,sha(o.body),sha(KEY)].join('\n')).digest('hex');
     assert.equal(h.get('X-Lens-Live-Signature'), expected);
     assert.equal(h.get('X-AlphaGenome-Key'), KEY);
-    for (const name of ['Cookie','Authorization','X-Client-Session','X-Vercel-Forwarded-For']) assert.equal(h.has(name), false);
+    for (const name of ['Cookie','Authorization','X-Client-Session','X-Vercel-Forwarded-For','X-Lens-Canary-Access']) assert.equal(h.has(name), false);
     assert.equal(o.redirect, 'manual'); assert.equal(o.cache, 'no-store');
     return reply(RESULT, 200, {'Set-Cookie':'do-not-forward=x'});
   }, () => 1700000000000);

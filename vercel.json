@@ -8,6 +8,13 @@
     "api/byok/status.mjs": { "maxDuration": 10 },
     "api/byok/live.mjs": { "supportsCancellation": true, "maxDuration": 30 }
   },
+  "headers": [
+    { "source": "/byok-canary.html", "headers": [
+      { "key": "Cache-Control", "value": "private, no-store" },
+      { "key": "X-Frame-Options", "value": "DENY" },
+      { "key": "Referrer-Policy", "value": "no-referrer" }
+    ] }
+  ],
   "rewrites": [
     { "source": "/api/status", "destination": "https://cache.epigenome-lens.cc/api/status" },
     { "source": "/api/suggest", "destination": "https://cache.epigenome-lens.cc/api/suggest" },

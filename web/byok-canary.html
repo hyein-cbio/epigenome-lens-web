@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>One-attempt AG2 · Restricted release check</title>
+  <script src="/byok-canary.js" defer></script>
+</head>
+<body>
+  <main>
+    <h1>One-attempt AG2 · Restricted release check</h1>
+    <p>Fixed reference example: chr7:117587806 G&gt;C, K562. Non-commercial research only. One submission, no retry. This test reports a track and RPC count, not the graph.</p>
+    <form id="ready" method="post">
+      <label for="code">Temporary canary access code</label>
+      <input id="code" type="password" autocomplete="off" required>
+      <button type="submit">Check pilot readiness</button>
+    </form>
+    <form id="run" method="post" hidden>
+      <label for="key">Your AlphaGenome key (used only for this request)</label>
+      <input id="key" type="password" autocomplete="off" required>
+      <button type="submit">Run one AG2 pilot query</button>
+    </form>
+    <pre id="result" role="status"></pre>
+  </main>
+</body>
+</html>
