@@ -4,10 +4,13 @@
   "installCommand": "",
   "buildCommand": "",
   "outputDirectory": "web",
+  "functions": {
+    "api/byok/status.mjs": { "maxDuration": 10 },
+    "api/byok/live.mjs": { "supportsCancellation": true, "maxDuration": 30 }
+  },
   "rewrites": [
-    {
-      "source": "/api/:path*",
-      "destination": "https://cache.epigenome-lens.cc/api/:path*"
-    }
+    { "source": "/api/status", "destination": "https://cache.epigenome-lens.cc/api/status" },
+    { "source": "/api/suggest", "destination": "https://cache.epigenome-lens.cc/api/suggest" },
+    { "source": "/api/query", "destination": "https://cache.epigenome-lens.cc/api/query" }
   ]
 }

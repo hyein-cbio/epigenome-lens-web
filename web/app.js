@@ -315,6 +315,17 @@ function manualByok() {
   return mockByok() || serverStatus?.live_manual_only === true;
 }
 
+function canOfferLive(res) {
+  if (!byokReady()) return false;
+  if (serverStatus?.live_via_gateway !== true) return res.live_available !== false;
+  // The public cache backend always advertises false. Only offer this for a
+  // validated K562 cache miss; the private worker rechecks the variant and cache.
+  const v = res.variant;
+  return res.status === 'cache_miss' && !!v && v.condition === DEFAULT_CONDITION
+    && /^chr(?:[1-9]|1[0-9]|2[0-2]|X|Y)$/.test(v.chrom) && Number.isSafeInteger(v.pos)
+    && v.pos > 0 && /^[ACGT]$/.test(v.ref) && /^[ACGT]$/.test(v.alt) && v.ref !== v.alt;
+}
+
 function syncByokUi() {
   const ready = byokReady();
   const mock = mockByok();
@@ -334,7 +345,9 @@ function syncByokUi() {
     const notice = editor.querySelector('.byok-transfer');
     notice.textContent = mock
       ? 'Mock mode: enter a synthetic-byok- key only, never a real API key. No requests are sent to AlphaGenome.'
-      : notice.dataset.defaultText;
+      : serverStatus?.live_via_gateway === true
+        ? `${notice.dataset.defaultText} For non-commercial research only. Do not use for clinical decisions or to train models.`
+        : notice.dataset.defaultText;
     editor.querySelector('.byok-status').textContent = keySet
       ? (ready ? 'Key set for this page.' : 'Key set for this page; live queries unavailable.')
       : (ready ? 'No key set. Cached queries are available without a key.' : 'Live BYOK is unavailable on this deployment.');
@@ -509,7 +522,10 @@ async function apiPost(path, body, { apiKey } = {}) {
     options.headers['X-AlphaGenome-Key'] = apiKey;
     // Never follow a redirect or surface an upstream message from a key-bearing request.
     try {
-      const res = await fetch(path, { ...options, redirect: 'error', cache: 'no-store', signal: request.signal });
+      const gateway = serverStatus?.live_via_gateway === true;
+      if (gateway) delete options.headers['X-Client-Session'];
+      const res = await fetch(gateway ? '/api/byok/live' : path,
+        { ...options, redirect: 'error', cache: 'no-store', signal: request.signal });
       if (request.signal.aborted) throw new LiveQueryCancelled();
       if (!res.ok) {
         if (res.status === 429) return { status: 'error', message: 'Live query rate limit reached. Try again later.' };
@@ -540,7 +556,19 @@ async function apiPost(path, body, { apiKey } = {}) {
 /* ── Status, Examples & Server Cache Drawer ───────────────────────── */
 async function refreshStatus() {
   try {
-    serverStatus = await apiGet('/api/status');
+    const primary = 'epigenome-lens.cc';
+    const productionAlias = 'epigenome-lens-web.vercel.app';
+    const [cache, readiness] = await Promise.all([
+      apiGet('/api/status'),
+      location.hostname === primary ? apiGet('/api/byok/status').catch(() => null) : null,
+    ]);
+    serverStatus = cache;
+    if (location.hostname === primary || location.hostname === productionAlias) {
+      const enabled = readiness?.live_available === true && readiness.live_via_gateway === true
+        && readiness.live_mode === 'byok' && readiness.live_profile === 'ag2_k562' && readiness.live_manual_only === true;
+      serverStatus = { ...cache, live_available: enabled, live_via_gateway: enabled, byok_enabled: enabled,
+        byok_mock: false, live_mode: enabled ? 'byok' : 'off', live_profile: enabled ? 'ag2_k562' : null, live_manual_only: true };
+    }
     syncByokUi();
     renderExamples();
     if (serverStatus.queue) renderQueueTelemetry(serverStatus.queue);
@@ -931,7 +959,7 @@ function showCacheMissCard(res) {
   );
   head.append(titleWrap);
   card.append(head);
-  if (!byokReady() || res.live_available === false) {
+  if (!canOfferLive(res)) {
     card.append(el('p', 'No cached result. Live BYOK is unavailable for this query.', 'hint'));
     if (res.locus) card.append(sequenceRibbon(res.locus, v.alt));
     return showFeedback(card);
@@ -972,7 +1000,7 @@ function showCacheMissCard(res) {
   runBtn.id = 'confirm-live-query-btn';
   runBtn.dataset.runLabel = mockByok() ? 'Run Mock BYOK Query'
     : ag2Only ? 'Run AG2 BYOK Query' : `Run Live AlphaGenome Query (${condName} · ${plan.expected_prediction_rpcs} API calls)`;
-  runBtn.dataset.liveAllowed = String(res.live_available !== false);
+  runBtn.dataset.liveAllowed = String(canOfferLive(res));
   runBtn.addEventListener('click', () => {
     runVariantQuery({ chrom: v.chrom, pos: v.pos, ref: v.ref, alt: v.alt, condition: cond, allowLive: true });
   });

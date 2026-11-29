@@ -53,6 +53,20 @@ function harness({ reply = () => ({ status: 'ok' }), protocol = 'https:' } = {})
     setKey: () => run(`tabApiKey = ${JSON.stringify(KEY)}`), restoreCacheMissCard: () => { context.showCacheMissCard = renderCacheMissCard; } };
 }
 
+test('production gateway carries the key only on the separate live path', async () => {
+  const h = harness();
+  h.run('serverStatus = { live_mode: "byok", live_available: true, live_via_gateway: true, live_manual_only: true, live_profile: "ag2_k562" };');
+  h.setKey();
+  assert.equal(h.run(`canOfferLive(${JSON.stringify({ ...liveCacheMiss, live_available: false })})`), true);
+  assert.equal(h.run(`canOfferLive(${JSON.stringify({ ...liveCacheMiss, variant: { ...liveQueryVariant, condition: 'EFO:0000000' } })})`), false);
+  await h.run(`apiPost('/api/query', ${JSON.stringify({ ...liveQueryVariant, ...liveBody })}, { apiKey: tabApiKey })`);
+  await h.run(`apiPost('/api/query', ${JSON.stringify({ ...liveQueryVariant, allow_live: false, async_mode: false })})`);
+  assert.deepEqual(h.requests.map(r => r.path), ['/api/byok/live', '/api/query']);
+  assert.equal(h.requests[0].options.headers['X-AlphaGenome-Key'], KEY);
+  assert.equal(h.requests[0].options.headers['X-Client-Session'], undefined);
+  assert.equal(h.requests[1].options.headers['X-AlphaGenome-Key'], undefined);
+});
+
 function themeHarness() {
   const makeTarget = () => ({
     attributes: {},

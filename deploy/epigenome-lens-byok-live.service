@@ -1,0 +1,11 @@
+[Unit]
+Description=Epigenome Lens release BYOK origin (loopback, disarmed separately)
+
+[Service]
+Type=simple
+ExecStartPre=/usr/sbin/nginx -t -p %h/.local/state/epigenome-lens-byok-release/ -c nginx.conf
+ExecStart=/usr/sbin/nginx -p %h/.local/state/epigenome-lens-byok-release/ -c nginx.conf
+Restart=on-failure
+NoNewPrivileges=yes
+UMask=0077
+LimitCORE=0

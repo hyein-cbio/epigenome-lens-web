@@ -1,0 +1,114 @@
+"""Signed release boundary; provider is a function stub, never Google's API."""
+from contextlib import contextmanager
+from http.client import HTTPConnection, RemoteDisconnected
+import json
+from pathlib import Path
+import sys
+from threading import Thread
+import unittest
+from uuid import uuid4
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'deploy'))
+from byok_live_origin import Replay, make_release, sign
+from epigenome_lens.query_server import make_http_server
+
+SECRET = b'de' * 32
+KEY = 'placeholder-request-key-unit-test'
+VARIANT = {'chrom': 'chr7', 'pos': 117587806, 'ref': 'G', 'alt': 'A', 'condition': 'EFO:0002067'}
+BODY = json.dumps({**VARIANT, 'allow_live': True, 'async_mode': False}, separators=(',', ':')).encode()
+TIME = '1700000000'
+
+
+class Engine:
+    result = {'status': 'cache_miss', 'variant': VARIANT}
+    lookups = 0
+
+    def query_variant(self, **fields):
+        assert fields == VARIANT
+        self.lookups += 1
+        return self.result
+
+
+def signed(method='GET', path='/api/status', *, stamp=TIME, nonce=None, body=b'', key=''):
+    nonce = nonce or uuid4().hex
+    bucket = 'f0' * 32 if key else '-'
+    h = {'X-Lens-Live-Time': stamp, 'X-Lens-Live-Nonce': nonce, 'X-Lens-Live-Bucket': bucket,
+         'X-Lens-Live-Signature': sign(SECRET, stamp, nonce, method, path, bucket, body, key)}
+    if key:
+        h.update({'X-AlphaGenome-Key': key, 'Content-Type': 'application/json'})
+    return h
+
+
+@contextmanager
+def worker(handler):
+    with make_http_server('127.0.0.1', 0, handler) as server:
+        thread = Thread(target=server.serve_forever, kwargs={'poll_interval': .01}, daemon=True)
+        thread.start()
+        try:
+            def req(method='GET', path='/api/status', headers=None, body=None):
+                conn = HTTPConnection(*server.server_address, timeout=3)
+                try:
+                    conn.request(method, path, body=body, headers=headers or {})
+                    with conn.getresponse() as res:
+                        assert res.getheader('X-Lens-Byok-Origin') == 'signed-live-v1'
+                        assert res.getheader('Cache-Control') == 'no-store'
+                        return res.status, json.loads(res.read())
+                finally:
+                    conn.close()
+            yield req
+        finally:
+            server.shutdown()
+            thread.join(timeout=3)
+
+
+class OriginTest(unittest.TestCase):
+    def test_closed_gate_unsigned_expired_tampered_and_replayed(self):
+        def no_provider(*args, **kwargs): self.fail('provider must not run')
+        engine = Engine()
+        with worker(make_release(engine, no_provider, SECRET, lambda: False, wall=lambda: int(TIME))) as req:
+            self.assertEqual(req()[0], 403)
+            self.assertEqual(req(headers=signed(stamp='1699999900'))[0], 403)
+            creds = signed()
+            status, data = req(headers=creds)
+            self.assertEqual(status, 200)
+            self.assertIs(data['live_available'], False)
+            self.assertEqual(req(headers=creds)[0], 403)
+            out = signed('POST','/api/query',body=BODY,key=KEY)
+            self.assertEqual(req('POST','/api/query',out,BODY.replace(b'117587806',b'117587807'))[0], 403)
+            self.assertEqual(req('POST','/api/query',{**out,'X-AlphaGenome-Key': KEY+'-different'},BODY)[0], 403)
+            self.assertEqual(req('POST','/api/query',out,BODY)[0], 503)
+        self.assertEqual(engine.lookups, 0)
+
+    def test_cache_first_and_per_network_limit(self):
+        fired = []
+        def stub(result, key, *, disconnected):
+            fired.append(result['variant'])
+            self.assertFalse(disconnected())
+            return {'status': 'ok', 'cache': {'tier': 'byok_live'}}
+        engine = Engine()
+        with worker(make_release(engine, stub, SECRET, lambda: True, wall=lambda: int(TIME))) as req:
+            self.assertIs(req(headers=signed())[1]['live_available'], True)
+            for i in range(4):
+                out = signed('POST','/api/query',body=BODY,key=KEY)
+                self.assertEqual(req('POST','/api/query',out,BODY)[0], 200 if i < 3 else 429)
+            engine.result = {'status': 'ok', 'cache': {'cache_hit': True}}
+            status, data = req('POST','/api/query',signed('POST','/api/query',body=BODY,key=KEY),BODY)
+            self.assertEqual(status, 200)
+            self.assertTrue(data['cache']['cache_hit'])
+        self.assertEqual(fired, [VARIANT] * 3)
+
+    def test_switch_off_is_seen_by_in_flight_provider(self):
+        active = [True]
+        def stub(result, key, *, disconnected):
+            self.assertFalse(disconnected())
+            active[0] = False
+            self.assertTrue(disconnected())
+            return {'status': 'ok'}
+        with worker(make_release(Engine(), stub, SECRET, lambda: active[0], wall=lambda: int(TIME), replay=Replay())) as req:
+            with self.assertRaises(RemoteDisconnected):
+                req('POST','/api/query',signed('POST','/api/query',body=BODY,key=KEY),BODY)
+            self.assertFalse(req(headers=signed())[1]['live_available'])
+
+
+if __name__ == '__main__':
+    unittest.main()

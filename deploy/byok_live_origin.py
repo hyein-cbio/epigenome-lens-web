@@ -1,0 +1,163 @@
+"""Signed BYOK worker. Start separately from the public cache; disarmed by default."""
+from collections import deque
+from hashlib import sha256
+from hmac import compare_digest, digest
+from io import BytesIO
+import json
+from pathlib import Path
+from re import fullmatch
+from threading import Lock
+from time import monotonic, time
+
+from byok_admission import Admission
+from epigenome_lens.live_byok import ByokClientDisconnected, ByokBusy, PROFILE, STOP_FILE, make_live_provider, supports_variant
+from epigenome_lens.query_server import LIVE_KEY, QueryEngine, make_handler, make_http_server
+
+SKEW = 30
+HEADER_NAMES = ('Time', 'Nonce', 'Bucket', 'Signature')
+
+
+def sign(secret, stamp, nonce, method, target, bucket, body, key):
+    data = '\n'.join(('lens/byok/live/v1', stamp, nonce, method, target, bucket,
+                      sha256(body).hexdigest(), sha256(key.encode('ascii')).hexdigest())).encode()
+    return digest(secret, data, 'sha256').hex()
+
+
+class Replay:
+    def __init__(self, clock=monotonic, capacity=2048):
+        self.clock, self.capacity = clock, capacity
+        self.pending, self.seen = deque(), set()
+        self.lock = Lock()
+
+    def accept(self, nonce):
+        with self.lock:
+            now = self.clock()
+            while self.pending and self.pending[0][0] <= now:
+                _, previous = self.pending.popleft()
+                self.seen.remove(previous)
+            if nonce in self.seen or len(self.seen) >= self.capacity:
+                return False
+            self.pending.append((now + 2 * SKEW + 1, nonce))
+            self.seen.add(nonce)
+            return True
+
+
+def make_release(engine, provider, secret, armed, *, admission=None, replay=None, wall=time):
+    admission = admission if admission is not None else Admission()
+    replay = replay if replay is not None else Replay()
+
+    def guarded(preflight, key, *, disconnected):
+        if not armed():
+            raise ByokBusy()
+        result = provider(preflight, key, disconnected=lambda: not armed() or disconnected())
+        if not armed():
+            raise ByokClientDisconnected()
+        return result
+
+    class Handler(make_handler(engine, live_provider=guarded)):
+        def end_headers(self):
+            self.send_header('X-Lens-Byok-Origin', 'signed-live-v1')
+            if hasattr(self, 'retry_after'):
+                self.send_header('Retry-After', str(self.retry_after))
+            return super().end_headers()
+
+        def do_GET(self):
+            if not self._enforce_local_client():
+                return
+            enabled = armed()
+            self._send_json({'live_available': enabled, 'live_mode': 'byok' if enabled else 'off',
+                             'live_manual_only': True, 'live_profile': PROFILE})
+
+        def do_POST(self):
+            original = self.rfile
+            try:
+                super().do_POST()
+            finally:
+                self.rfile = original
+
+        def _enforce_local_client(self):
+            if not super()._enforce_local_client():
+                return False
+            is_query = self.command == 'POST' and self.path == '/api/query'
+            is_status = self.command == 'GET' and self.path == '/api/status'
+            if not (is_query or is_status):
+                self._send_json({'status': 'error'}, 404)
+                return False
+
+            candidates = [self.headers.get_all('X-Lens-Live-' + n, []) for n in HEADER_NAMES]
+            keys = self.headers.get_all('X-AlphaGenome-Key', [])
+            if any(len(values) != 1 for values in candidates):
+                self._send_json({'status': 'error'}, 403)
+                return False
+            stamp, nonce, bucket, signature = (values[0] for values in candidates)
+            if (not fullmatch(r'[0-9]{1,12}', stamp) or abs(int(stamp) - wall()) > SKEW
+                    or not fullmatch(r'[0-9a-f]{32}', nonce) or not fullmatch(r'[0-9a-f]{64}', signature)
+                    or (is_status and (bucket != '-' or keys))
+                    or (is_query and (not fullmatch(r'[0-9a-f]{64}', bucket) or len(keys) != 1
+                                      or not LIVE_KEY.fullmatch(keys[0]) or keys[0].startswith('synthetic-byok-')))):
+                self._send_json({'status': 'error'}, 403)
+                return False
+            body = b''
+            if is_query:
+                try:
+                    lengths = self.headers.get_all('Content-Length', [])
+                    if len(lengths) != 1 or not fullmatch(r'[0-9]{1,4}', lengths[0]):
+                        raise ValueError()
+                    size = int(lengths[0]); self.connection.settimeout(4)
+                    if not 1 <= size <= 1024:
+                        raise ValueError()
+                    body = self.rfile.read(size)
+                    if len(body) != size:
+                        raise ValueError()
+                except (ValueError, OSError):
+                    self._send_json({'status': 'error'}, 400)
+                    return False
+            expected = sign(secret, stamp, nonce, self.command, self.path, bucket, body, keys[0] if keys else '')
+            if not compare_digest(expected, signature) or not replay.accept(nonce):
+                self._send_json({'status': 'error'}, 403)
+                return False
+            if is_query:
+                if not armed():
+                    self._send_json({'status': 'error', 'message': 'Live BYOK is disabled.'}, 503)
+                    return False
+                try:
+                    variant = json.loads(body)
+                    if (not isinstance(variant, dict) or set(variant) != {'chrom', 'pos', 'ref', 'alt', 'condition', 'allow_live', 'async_mode'}
+                            or variant['allow_live'] is not True or variant['async_mode'] is not False):
+                        raise ValueError()
+                except (UnicodeError, ValueError):
+                    self._send_json({'status': 'error'}, 400)
+                    return False
+                self.rfile = BytesIO(body)
+            self.network_bucket = bucket
+            return True
+
+        def _send_query_result(self, result, *, allow_live=False):
+            if not allow_live or result['status'] != 'cache_miss' or not supports_variant(result['variant']):
+                return super()._send_query_result(result, allow_live=allow_live)
+            release, retry = admission.admit(self.network_bucket)
+            if release is None:
+                self.retry_after = retry
+                return self._send_json({'status': 'error', 'message': 'Live query rate limit reached.'}, 429)
+            try:
+                return super()._send_query_result(result, allow_live=allow_live)
+            finally:
+                release()
+
+    return Handler
+
+
+if __name__ == '__main__':
+    state = Path('/byok-state')
+    secret = Path('/byok-signing-key').read_bytes().strip()
+    if not fullmatch(rb'[a-f0-9]{64}', secret):
+        raise RuntimeError('Origin signing key not configured')
+    engine = QueryEngine(cache_dir=Path('/cache'))  # Same read-only mount as the public cache process.
+    provider = make_live_provider(engine.fasta_path)
+
+    def armed():
+        # Reuse the provider/archived v2 STOP marker instead of adding another stop file.
+        return (state / 'ARMED').is_file() and not STOP_FILE.exists()
+
+    with make_http_server('127.0.0.1', 18889, make_release(engine, provider, secret, armed)) as server:
+        server.serve_forever()
