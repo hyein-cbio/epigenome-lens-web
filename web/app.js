@@ -208,6 +208,10 @@ function setThemeMenuOpen(open, { focusActive = false, returnFocus = false } = {
   const menu = byId('theme-menu');
   const trigger = byId('theme-toggle');
   if (!menu || !trigger) return;
+  if (open) {
+    const byokSettings = byId('byok-settings');
+    if (byokSettings) byokSettings.open = false;
+  }
   menu.hidden = !open;
   trigger.setAttribute('aria-expanded', String(open));
   if (open && focusActive) {
