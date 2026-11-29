@@ -1,0 +1,167 @@
+const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const { join } = require('node:path');
+const test = require('node:test');
+const vm = require('node:vm');
+
+const KEY = 'synthetic-key-for-byok-test';
+const app = readFileSync(join(__dirname, '../web/app.js'), 'utf8').replace(/\nboot\(\);\s*$/, '');
+const liveBody = { allow_live: true, async_mode: false };
+const cacheMiss = {
+  status: 'cache_miss', live_available: true,
+  variant: { chrom: 'chr1', pos: 1, ref: 'A', alt: 'C', condition: 'EFO:0002067' },
+};
+
+function harness({ reply = () => ({ status: 'ok' }), protocol = 'https:' } = {}) {
+  const requests = [];
+  const notices = [];
+  const session = new Map();
+  const nodes = new Map([['condition-select', {
+    value: 'EFO:0002067', options: [{ value: 'EFO:0002067' }],
+  }]]);
+  const context = vm.createContext({
+    location: { protocol },
+    document: { getElementById(id) {
+      if (!nodes.has(id)) nodes.set(id, {});
+      return nodes.get(id);
+    } },
+    sessionStorage: { getItem: (name) => session.get(name), setItem: (name, value) => session.set(name, value) },
+    async fetch(path, options) {
+      requests.push({ path, options });
+      const result = reply(path, options);
+      return { ok: !(result.http >= 400), status: result.http || 200, json: async () => result };
+    },
+    record: (...items) => notices.push(items),
+  });
+  const run = (source) => vm.runInContext(source, context);
+  run(app);
+  run(`
+    hideSuggest = () => {};
+    stopPolling = () => {};
+    showLoading = () => {};
+    showError = (message) => record('error', message);
+    showCacheMissCard = () => record('cache miss');
+    focusKeyEditor = () => record('focus');
+    refreshStatus = () => {};
+    syncByokUi = () => {};
+  `);
+  return { context, run, requests, notices, session, enable: () => run('serverStatus = { live_mode: "byok", live_available: true };'),
+    setKey: () => run(`tabApiKey = ${JSON.stringify(KEY)}`) };
+}
+
+test('cache requests and GETs do not attach a saved key', async () => {
+  const h = harness();
+  h.enable();
+  h.setKey();
+  await h.run(`apiPost('/api/query', { query: 'rs1', allow_live: false }, { apiKey: tabApiKey })`);
+  await h.run(`apiGet('/api/suggest?q=rs1')`);
+  assert.equal(h.requests.length, 2);
+  assert.equal(JSON.stringify(h.requests).includes(KEY), false);
+  assert.equal([...h.session.values()].includes(KEY), false);
+});
+
+test('auto-live does not send a second request on a cache hit', async () => {
+  const h = harness({ reply: () => ({ status: 'ok', variant: cacheMiss.variant, ag2: { tracks_bundle: {} } }) });
+  h.enable();
+  h.setKey();
+  h.run(`
+    byId('auto-live').checked = true;
+    clearFeedback = () => {};
+    updateUrl = () => {};
+    renderWorkspace = () => record('render');
+  `);
+  await h.run(`runTextQuery('rs1')`);
+  assert.equal(h.requests.length, 1);
+  assert.equal(JSON.stringify(h.requests).includes(KEY), false);
+  assert.deepEqual(h.notices, [['render']]);
+});
+
+test('cache miss remains keyless without a configured key, even with auto-live checked', async () => {
+  const h = harness({ reply: () => cacheMiss });
+  h.enable();
+  h.run(`byId('auto-live').checked = true`);
+  await h.run(`runTextQuery('rs1')`);
+  await h.run(`runVariantQuery({ chrom: 'chr1', pos: 1, ref: 'A', alt: 'C', allowLive: true })`);
+  assert.equal(h.requests.length, 1);
+  assert.equal(JSON.parse(h.requests[0].options.body).allow_live, false);
+  assert.deepEqual(h.notices, [['cache miss'], ['focus']]);
+});
+
+test('auto-live sends a key only after a miss, and only in the live request header', async () => {
+  const h = harness({ reply: (_path, options) => JSON.parse(options.body).allow_live ? { http: 429 } : cacheMiss });
+  h.enable();
+  h.setKey();
+  h.run(`byId('auto-live').checked = true`);
+  await h.run(`runTextQuery('rs1')`);
+  await new Promise(setImmediate);
+  assert.equal(h.requests.length, 2);
+  const [lookup, live] = h.requests;
+  assert.equal(JSON.stringify(lookup).includes(KEY), false);
+  assert.equal(live.path, '/api/query');
+  assert.equal(live.options.headers['X-AlphaGenome-Key'], KEY);
+  assert.deepEqual(JSON.parse(live.options.body), {
+    chrom: 'chr1', pos: 1, ref: 'A', alt: 'C', condition: 'EFO:0002067', ...liveBody,
+  });
+  assert.equal(live.options.redirect, 'error');
+  assert.equal(live.options.cache, 'no-store');
+  assert.deepEqual(h.notices, [['error', 'Live query rate limit reached. Try again later.']]);
+});
+
+test('history and explicitly cache-only variants never auto-run', async () => {
+  const h = harness({ reply: () => cacheMiss });
+  h.enable();
+  h.setKey();
+  h.run(`byId('auto-live').checked = true`);
+  await h.run(`runTextQuery('rs1', { fromHistory: true })`);
+  await h.run(`runVariantQuery({ chrom: 'chr1', pos: 1, ref: 'A', alt: 'C', allowLive: false })`);
+  assert.equal(h.requests.length, 2);
+  assert.equal(JSON.stringify(h.requests).includes(KEY), false);
+  assert.deepEqual(h.notices, [['cache miss'], ['cache miss']]);
+});
+
+test('HTTP, legacy mode, async mode and non-query endpoints refuse key-bearing requests', async () => {
+  const insecure = harness({ protocol: 'http:' });
+  insecure.enable();
+  insecure.setKey();
+  await assert.rejects(insecure.run(`apiPost('/api/query', ${JSON.stringify(liveBody)}, { apiKey: tabApiKey })`));
+  assert.equal(insecure.requests.length, 0);
+  const h = harness();
+  h.setKey();
+  h.run('serverStatus = { live_available: true }');
+  await assert.rejects(h.run(`apiPost('/api/query', ${JSON.stringify(liveBody)}, { apiKey: tabApiKey })`));
+  h.enable();
+  await assert.rejects(h.run(`apiPost('/api/query', { allow_live: true, async_mode: true }, { apiKey: tabApiKey })`));
+  await assert.rejects(h.run(`apiPost('/api/other', ${JSON.stringify(liveBody)}, { apiKey: tabApiKey })`));
+  assert.equal(h.requests.length, 0);
+});
+
+test('an alternate BYOK status flag enables a normal synchronous success', async () => {
+  const h = harness();
+  h.run('serverStatus = { byok_enabled: true, live_available: true }');
+  h.setKey();
+  const result = await h.run(`apiPost('/api/query', ${JSON.stringify(liveBody)}, { apiKey: tabApiKey })`);
+  assert.equal(result.status, 'ok');
+  assert.equal(h.requests[0].options.headers['X-AlphaGenome-Key'], KEY);
+});
+
+test('live errors, queued payloads and reflected keys are not surfaced to the UI', async () => {
+  for (const response of [{ http: 502, message: KEY }, { status: 'queued', job_id: KEY }, { status: 'ok', nested: [KEY] }]) {
+    const h = harness({ reply: () => response });
+    h.enable();
+    h.setKey();
+    await h.run(`runVariantQuery({ chrom: 'chr1', pos: 1, ref: 'A', alt: 'C', allowLive: true })`);
+    assert.equal(h.requests.length, 1);
+    assert.deepEqual(h.notices, [['error', 'Live query failed. Verify your AlphaGenome API key or try again later.']]);
+  }
+});
+
+test('Clear immediately prevents another live query from reusing the key', async () => {
+  const h = harness();
+  h.enable();
+  h.setKey();
+  h.context.document.querySelectorAll = () => [];
+  h.run('clearTabApiKey()');
+  await h.run(`runVariantQuery({ chrom: 'chr1', pos: 1, ref: 'A', alt: 'C', allowLive: true })`);
+  assert.equal(h.requests.length, 0);
+  assert.deepEqual(h.notices, [['focus']]);
+});
