@@ -1,6 +1,18 @@
 # Web service checks
 
-Run commands from the repository root. All suites use standard-library test runners. Only the local backend tests need the backend source and its installed dependencies (NumPy in the cache-only backend).
+Run commands from the repository root. Frontend checks use Node's test runner and Playwright; Python backend checks use the standard-library test runner. Only the local backend tests need the backend source and its installed dependencies (NumPy in the cache-only backend).
+
+## Frontend browser regression
+
+Install the locked Node dependencies and Chromium once, then run both frontend suites:
+
+```sh
+npm ci
+npx playwright install chromium
+npm test
+```
+
+`npm run test:node` runs the BYOK unit suite. `npm run test:browser` serves the static `web/` directory locally and uses a real Chromium browser to click the BYOK and theme controls.
 
 ## Before deploying: isolated API regression tests
 

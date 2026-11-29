@@ -7,3 +7,6 @@ __pycache__/
 .env.*
 /data/
 /cache/
+node_modules/
+playwright-report/
+test-results/

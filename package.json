@@ -1,0 +1,12 @@
+{
+  "name": "epigenome-lens-web-tests",
+  "private": true,
+  "scripts": {
+    "test": "npm run test:node && npm run test:browser",
+    "test:node": "node --test tests/byok.test.cjs",
+    "test:browser": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.1"
+  }
+}

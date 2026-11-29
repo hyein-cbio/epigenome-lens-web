@@ -11,6 +11,8 @@ const cacheMiss = {
   status: 'cache_miss', live_available: true,
   variant: { chrom: 'chr1', pos: 1, ref: 'A', alt: 'C', condition: 'EFO:0002067' },
 };
+const liveQueryVariant = { chrom: 'chr1', pos: 101, ref: 'A', alt: 'C', condition: 'EFO:0002067' };
+const liveCacheMiss = { ...cacheMiss, variant: liveQueryVariant };
 
 function harness({ reply = () => ({ status: 'ok' }), protocol = 'https:' } = {}) {
   const requests = [];
@@ -100,14 +102,11 @@ function themeHarness() {
   return { document, menu, options, run, settings, trigger, click };
 }
 
-test('opening the theme menu closes the BYOK popover so theme choices remain usable', () => {
+test('opening the theme menu closes the BYOK popover', () => {
   const h = themeHarness();
   h.click(h.trigger);
   assert.equal(h.settings.open, false);
   assert.equal(h.menu.hidden, false);
-  h.click(h.options.find((option) => option.dataset.themeChoice === 'dark'));
-  assert.equal(h.document.documentElement.dataset.theme, 'dark');
-  assert.equal(h.menu.hidden, true);
 });
 
 test('cache requests and GETs do not attach a saved key', async () => {
@@ -226,7 +225,7 @@ test('an alternate BYOK status flag enables a normal synchronous success', async
 function liveResult() {
   return {
     status: 'ok',
-    variant: { chrom: 'chr1', pos: 101, ref: 'A', alt: 'C', rsid: 'rs123', condition: 'EFO:0002067' },
+    variant: { ...liveQueryVariant, rsid: 'rs123' },
     condition: { curie: 'EFO:0002067', label: 'K562' },
     cache: {
       tier: 'live_cached', elapsed_seconds: 1.25,
@@ -319,7 +318,7 @@ function assertLiveWorkspace(dom) {
 }
 
 test('manual live confirmation after a cache miss renders the successful response', async () => {
-  const responses = [cacheMiss, liveResult()];
+  const responses = [liveCacheMiss, liveResult()];
   const h = harness({ reply: () => responses.shift() });
   h.enable();
   h.setKey();
@@ -346,16 +345,20 @@ test('manual live confirmation after a cache miss renders the successful respons
   h.run(`globalThis.confirmedButton.listeners.get('click')[0]()`);
   await new Promise(setImmediate);
   assert.equal(h.requests.length, 2);
-  assert.equal(JSON.parse(h.requests[0].options.body).allow_live, false);
+  assert.deepEqual(JSON.parse(h.requests[0].options.body), {
+    query: 'rs1', condition: liveQueryVariant.condition, allow_live: false, async_mode: false,
+  });
   assert.equal(JSON.stringify(h.requests[0]).includes(KEY), false);
-  assert.equal(JSON.parse(h.requests[1].options.body).allow_live, true);
+  assert.deepEqual(JSON.parse(h.requests[1].options.body), {
+    ...liveQueryVariant, allow_live: true, async_mode: false,
+  });
   assert.equal(h.requests[1].options.headers['X-AlphaGenome-Key'], KEY);
   assert.deepEqual(h.notices, [['cache miss card']]);
   assertLiveWorkspace(dom);
 });
 
 test('auto-live renders a successful response after the cache-miss lookup', async () => {
-  const responses = [cacheMiss, liveResult()];
+  const responses = [liveCacheMiss, liveResult()];
   const h = harness({ reply: () => responses.shift() });
   h.enable();
   h.setKey();
@@ -368,9 +371,13 @@ test('auto-live renders a successful response after the cache-miss lookup', asyn
   await h.run(`runTextQuery('rs1')`);
   await new Promise(setImmediate);
   assert.equal(h.requests.length, 2);
-  assert.equal(JSON.parse(h.requests[0].options.body).allow_live, false);
+  assert.deepEqual(JSON.parse(h.requests[0].options.body), {
+    query: 'rs1', condition: liveQueryVariant.condition, allow_live: false, async_mode: false,
+  });
   assert.equal(JSON.stringify(h.requests[0]).includes(KEY), false);
-  assert.equal(JSON.parse(h.requests[1].options.body).allow_live, true);
+  assert.deepEqual(JSON.parse(h.requests[1].options.body), {
+    ...liveQueryVariant, allow_live: true, async_mode: false,
+  });
   assert.equal(h.requests[1].options.headers['X-AlphaGenome-Key'], KEY);
   assertLiveWorkspace(dom);
 });
