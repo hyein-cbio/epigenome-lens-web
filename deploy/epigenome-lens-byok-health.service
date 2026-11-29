@@ -1,0 +1,9 @@
+[Unit]
+Description=Verify the standing BYOK service and independent cache
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/bash -c 'read -r ref < "$$1/runtime.commit" && [[ $$ref =~ ^[0-9a-f]{40}$$ ]] && exec "$$1/runtime/$$ref/health-check.sh"' byok %h/.local/state/epigenome-lens/byok
+TimeoutStartSec=180s
+NoNewPrivileges=yes
+UMask=0077

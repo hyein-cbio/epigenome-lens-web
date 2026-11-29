@@ -1,0 +1,9 @@
+[Unit]
+Description=Check standing BYOK every five minutes
+
+[Timer]
+OnBootSec=2m
+OnUnitInactiveSec=5m
+
+[Install]
+WantedBy=timers.target

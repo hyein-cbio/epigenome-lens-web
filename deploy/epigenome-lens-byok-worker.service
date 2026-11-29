@@ -1,0 +1,17 @@
+[Unit]
+Description=Epigenome Lens pinned BYOK worker
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/bash -c 'read -r ref < "$$1/runtime.commit" && [[ $$ref =~ ^[0-9a-f]{40}$$ ]] && exec "$$1/runtime/$$ref/run-worker.sh" --foreground' byok %h/.local/state/epigenome-lens/byok
+ExecStop=-/usr/bin/docker stop -t 10 epigenome-lens-byok-release
+Restart=always
+RestartSec=3s
+TimeoutStopSec=20s
+NoNewPrivileges=yes
+UMask=0077
+LimitCORE=0
+
+[Install]
+WantedBy=default.target

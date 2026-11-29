@@ -1,5 +1,7 @@
 [Unit]
 Description=Epigenome Lens release BYOK origin (loopback, disarmed separately)
+Wants=epigenome-lens-byok-worker.service
+After=epigenome-lens-byok-worker.service
 
 [Service]
 Type=simple
@@ -9,3 +11,6 @@ Restart=on-failure
 NoNewPrivileges=yes
 UMask=0077
 LimitCORE=0
+
+[Install]
+WantedBy=default.target

@@ -10,7 +10,7 @@ import unittest
 from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'deploy'))
-from byok_live_origin import CanaryReceipt, Replay, lease_armed, make_release, sign
+from byok_live_origin import CanaryReceipt, Replay, lease_armed, make_release, public_gate_armed, sign
 from epigenome_lens.query_server import make_http_server
 
 SECRET = b'de' * 32
@@ -77,6 +77,28 @@ class OriginTest(unittest.TestCase):
             self.assertFalse(lease_armed(arm, stop=stop, clock=lambda: 2800))
             stop.touch()
             self.assertFalse(lease_armed(arm, stop=stop, clock=lambda: 1000))
+
+    def test_standing_gate_is_opt_in_excludes_leases_and_honors_stop(self):
+        with TemporaryDirectory() as root:
+            state = Path(root)
+            service, beta, canary, stop = (state / name for name in ('PUBLIC_ENABLED','PUBLIC_ARMED','ARMED','STOP'))
+            active = lambda: public_gate_armed(state, stop=stop, clock=lambda: 1000)
+            self.assertFalse(active())
+            service.write_text('bad value\n')
+            self.assertFalse(active())
+            service.write_text('enabled-v1\n')
+            self.assertTrue(active())
+            for guard in (canary, stop, beta):
+                guard.write_text('1600')
+                self.assertFalse(active())
+                guard.unlink()
+                self.assertTrue(active())
+            service.unlink()
+            self.assertFalse(active())
+            beta.write_text('1600')
+            self.assertTrue(active())
+            service.symlink_to(beta)
+            self.assertFalse(active())
 
     def test_closed_gate_unsigned_expired_tampered_and_replayed(self):
         def no_provider(*args, **kwargs): self.fail('provider must not run')

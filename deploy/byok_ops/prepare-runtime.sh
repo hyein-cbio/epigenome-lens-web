@@ -20,9 +20,13 @@ inputs=(
   deploy/byok_admission.py
   deploy/nginx-byok-live.conf
   deploy/epigenome-lens-byok-live.service
+  deploy/epigenome-lens-byok-worker.service
+  deploy/epigenome-lens-byok-health.service
+  deploy/epigenome-lens-byok-health.timer
   deploy/byok_ops/run-worker.sh
   deploy/byok_ops/public-beta.sh
   deploy/byok_ops/verify-public.py
+  deploy/byok_ops/health-check.sh
 )
 if [[ -e $target || -L $target ]]; then
   test -d "$target" && test ! -L "$target"
@@ -37,9 +41,12 @@ cleanup() { if [[ -d $stage ]]; then chmod u+w "$stage"; rm -r -- "$stage"; fi; 
 trap cleanup EXIT
 for path in "${inputs[@]}"; do git -C "$repo" show "$ref:$path" > "$stage/${path##*/}"; done
 printf '%s\n' "$image" > "$stage/image.id"
-(cd "$stage" && sha256sum byok_live_origin.py byok_admission.py nginx-byok-live.conf epigenome-lens-byok-live.service run-worker.sh public-beta.sh verify-public.py image.id > SHA256SUMS)
+# The stage contains only the listed Git blobs and the pinned image ID.
+files=()
+for path in "${inputs[@]}"; do files+=("${path##*/}"); done
+(cd "$stage" && sha256sum "${files[@]}" image.id > SHA256SUMS)
 chmod 0400 "$stage/"*
-chmod 0500 "$stage" "$stage/"{run-worker.sh,public-beta.sh}
+chmod 0500 "$stage" "$stage/"{run-worker.sh,public-beta.sh,health-check.sh}
 # Fail rather than replace an existing version, including during a competing prepare.
 mv -T --no-clobber -- "$stage" "$target"
 test ! -e "$stage"

@@ -9,6 +9,7 @@ read -r runtime_ref < "$state/runtime.commit"
 runtime="$state/runtime/$runtime_ref"
 (cd "$runtime" && sha256sum --status -c SHA256SUMS)
 marker="$state/control/PUBLIC_ARMED"
+service="$state/control/PUBLIC_ENABLED"
 unit=epigenome-lens-byok-public-expire
 exec 9>"$state/control.lock"
 flock -w 10 9
@@ -16,12 +17,14 @@ verify() { EPIGENOME_LENS_BYOK_STATE="$state" python3 -I -B "$runtime/verify-pub
 
 case "${1:-}" in
   close)
-    rm -f -- "$marker" "$marker.next"
+    rm -f -- "$marker" "$marker.next" "$service" "$service.next"
     if systemctl --user is-active --quiet "$unit.timer"; then systemctl --user stop "$unit.timer"; fi
     verify closed
     ;;
-  dry-run|open-after-approval)
-    test ! -e "$marker" && test ! -e "$state/control/ARMED"
+  dry-run|open-after-approval|open-service-after-approval)
+    for gate in "$marker" "$service" "$state/control/ARMED"; do
+      test ! -e "$gate" && test ! -L "$gate"
+    done
     test -f "$state/receipts/spent" && test ! -s "$state/receipts/spent"
     test ! -e "$repo/data/runtime/alphagenome-v2.STOP"
     test "$(systemctl --user show -p LoadState --value "$unit.timer")" = not-found
@@ -35,24 +38,37 @@ case "${1:-}" in
       verify closed
       exit 0
     fi
+    if [[ $1 = open-service-after-approval ]]; then
+      for installed in epigenome-lens-byok-worker.service epigenome-lens-byok-live.service epigenome-lens-byok-health.timer; do
+        systemctl --user is-enabled --quiet "$installed"
+        systemctl --user is-active --quiet "$installed"
+      done
+    fi
     verify closed --flag on --probe-post
     abort() {
       rc=$?
       if [[ $rc -ne 0 ]]; then
-        rm -f -- "$marker" "$marker.next"
+        rm -f -- "$marker" "$marker.next" "$service" "$service.next"
         systemctl --user stop "$unit.timer" >/dev/null 2>&1 || true
-        printf 'Public beta closed after verification failure.\n' >&2
+        printf 'Public BYOK closed after verification failure.\n' >&2
       fi
     }
     trap abort EXIT
-    systemd-run --user --unit="$unit" --on-active=15m --collect --quiet /usr/bin/rm -f -- "$marker"
-    expires=$(date -u -d '+15 minutes' +%s)
-    printf '%s\n' "$expires" > "$marker.next"
-    mv -f -- "$marker.next" "$marker"
-    verify ready --flag on
-    systemctl --user is-active --quiet "$unit.timer"
-    printf 'Public beta deadline (UTC): %s\n' "$(date -u -d "@$expires" '+%Y-%m-%d %H:%M:%S')"
+    if [[ $1 = open-service-after-approval ]]; then
+      printf 'enabled-v1\n' > "$service.next"
+      mv -f -- "$service.next" "$service"
+      verify ready --flag on
+      printf 'Standing public BYOK verified; no beta deadline.\n'
+    else
+      systemd-run --user --unit="$unit" --on-active=15m --collect --quiet /usr/bin/rm -f -- "$marker"
+      expires=$(date -u -d '+15 minutes' +%s)
+      printf '%s\n' "$expires" > "$marker.next"
+      mv -f -- "$marker.next" "$marker"
+      verify ready --flag on
+      systemctl --user is-active --quiet "$unit.timer"
+      printf 'Public beta deadline (UTC): %s\n' "$(date -u -d "@$expires" '+%Y-%m-%d %H:%M:%S')"
+    fi
     trap - EXIT
     ;;
-  *) printf 'Usage: %s {dry-run|open-after-approval|close}\n' "$0" >&2; exit 2 ;;
+  *) printf 'Usage: %s {dry-run|open-after-approval|open-service-after-approval|close}\n' "$0" >&2; exit 2 ;;
 esac

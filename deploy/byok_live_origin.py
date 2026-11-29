@@ -46,11 +46,31 @@ class CanaryReceipt:
         return True
 
 
+def marker_present(path):
+    return path.exists() or path.is_symlink()
+
+
 def lease_armed(marker, *, stop=STOP_FILE, clock=time):
+    if marker.is_symlink() or not marker.is_file():
+        return False
     try:
         expires = int(marker.read_text().strip())
-        return 0 < expires - clock() <= 1800 and not stop.exists()
+        return 0 < expires - clock() <= 1800 and not marker_present(stop)
     except (OSError, ValueError):
+        return False
+
+
+def public_gate_armed(state, *, stop=STOP_FILE, clock=time):
+    lease, service = state / 'PUBLIC_ARMED', state / 'PUBLIC_ENABLED'
+    if marker_present(state / 'ARMED') or marker_present(stop):
+        return False
+    if not marker_present(service):
+        return lease_armed(lease, stop=stop, clock=clock)
+    if marker_present(lease) or service.is_symlink() or not service.is_file():
+        return False
+    try:
+        return service.read_text(encoding='ascii') == 'enabled-v1\n'
+    except (OSError, UnicodeError):
         return False
 
 
@@ -98,6 +118,12 @@ def make_release(engine, provider, secret, armed, *, public_armed=None, admissio
         return result
 
     class Handler(make_handler(engine, live_provider=guarded)):
+        def log_request(self, code='-', size='-'):
+            if getattr(self, 'release_scope', None) == 'public' and self.command == 'POST':
+                self.log_message('BYOK public: HTTP %s', code)
+                return
+            super().log_request(code, size)
+
         def end_headers(self):
             self.send_header('X-Lens-Byok-Origin', 'signed-live-v1')
             if hasattr(self, 'retry_after'):
@@ -164,6 +190,7 @@ def make_release(engine, provider, secret, armed, *, public_armed=None, admissio
             if not compare_digest(expected, signature) or not replay.accept(nonce):
                 self._send_json({'status': 'error'}, 403)
                 return False
+            self.release_scope = scope
             if is_query:
                 if not scope_armed(scope):
                     self._send_json({'status': 'error', 'message': 'Live BYOK is disabled.'}, 503)
@@ -179,7 +206,6 @@ def make_release(engine, provider, secret, armed, *, public_armed=None, admissio
                     return False
                 self.rfile = BytesIO(body)
                 release_context.set(scope)
-            self.release_scope = scope
             self.network_bucket = bucket
             return True
 
@@ -213,10 +239,10 @@ if __name__ == '__main__':
         return lease_armed(state / 'ARMED')
 
     def public_armed():
-        return not (state / 'ARMED').exists() and lease_armed(state / 'PUBLIC_ARMED')
+        return public_gate_armed(state)
 
     def canary_armed():
-        return not (state / 'PUBLIC_ARMED').exists() and armed()
+        return not any(marker_present(state / n) for n in ('PUBLIC_ARMED', 'PUBLIC_ENABLED')) and armed()
 
     receipt = CanaryReceipt('/byok-receipts/spent')
     with make_http_server('127.0.0.1', 18889, make_release(
