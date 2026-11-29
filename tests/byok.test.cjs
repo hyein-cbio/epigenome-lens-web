@@ -168,6 +168,24 @@ test('auto-live sends a key only after a miss, and only in the live request head
   assert.deepEqual(h.notices, [['error', 'Live query rate limit reached. Try again later.']]);
 });
 
+test('mock BYOK requires manual action and only sends a synthetic key', async () => {
+  const mockKey = 'synthetic-byok-frontend-fixture';
+  const h = harness({ reply: (_path, options) => JSON.parse(options.body).allow_live ? { http: 429 } : cacheMiss });
+  h.run('serverStatus = { live_mode: "byok", live_available: true, byok_mock: true }');
+  h.setKey();
+  await assert.rejects(h.run(`apiPost('/api/query', ${JSON.stringify(liveBody)}, { apiKey: tabApiKey })`));
+  assert.equal(h.requests.length, 0);
+  h.run(`tabApiKey = ${JSON.stringify(mockKey)}; byId('auto-live').checked = true;`);
+  await h.run(`runTextQuery('rs1')`);
+  assert.equal(h.requests.length, 1);
+  assert.equal(JSON.stringify(h.requests[0]).includes(mockKey), false);
+  assert.deepEqual(h.notices, [['cache miss']]);
+  await h.run(`runVariantQuery({ chrom: 'chr1', pos: 1, ref: 'A', alt: 'C', allowLive: true })`);
+  assert.equal(h.requests.length, 2);
+  assert.equal(h.requests[1].options.headers['X-AlphaGenome-Key'], mockKey);
+  assert.equal(h.requests[1].options.body.includes(mockKey), false);
+});
+
 test('history and explicitly cache-only variants never auto-run', async () => {
   const h = harness({ reply: () => cacheMiss });
   h.enable();

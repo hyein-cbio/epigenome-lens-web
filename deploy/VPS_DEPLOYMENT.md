@@ -19,7 +19,7 @@ The production origin is `https://epigenome-lens-web.vercel.app` (allowed in [`n
 
 ## 1. Build and run the backend
 
-Skip the build if the image already exists on this VPS and neither the backend code nor the Docker build configuration has changed. The first build downloads Python and installs NumPy and SciPy; later builds on the same VPS usually reuse that dependency layer.
+Skip the build if the image already exists on this VPS and neither the backend code nor the Docker build configuration has changed. The first build downloads Python and installs NumPy; later builds on the same VPS usually reuse that dependency layer.
 
 ```bash
 docker build -t epigenome-lens-api:local .
@@ -32,7 +32,7 @@ mkdir -p data cache
 docker run -d --name epigenome-lens-api --restart unless-stopped \
   --init --network host --user "$(id -u):$(id -g)" \
   -v "$PWD/data:/app/data:ro" \
-  -v "$PWD/cache:/cache" \
+  -v "$PWD/cache:/cache:ro" \
   epigenome-lens-api:local
 
 curl --retry 10 --retry-connrefused --retry-delay 1 -fsS \
@@ -55,9 +55,9 @@ All paths below are relative to the repository root. `data/` and `cache/` are ex
 | Cohort search | `data/experiments/clinvar_k562_10000/cohort/variants.tsv` and `data/alphagenome_v2/downstream/ag1_ag2_10000_offline/inference/scores.tsv`. If you publish a subset, filter both TSVs to the same cases. |
 | Example graphs | Place each compatible `result.v3.json` at `cache/variants/<key>/result.v3.json`, preserving its original key directory and cache schema version `3`. Alternatively, provide the AG1 and AG2 raw artifacts in the cohort layout expected by the backend. A working raw-artifact lookup does not need a separate JSON cache entry. |
 
-If you use raw cohort artifacts, preserve the directory layout used by `epigenome_lens/query_server.py`: the AG2 `complete.json` is under `data/alphagenome_v2/campaigns/ag1_manifest_10000_20261113T104100Z/jobs/<case>/` and its `raw` path must resolve on the VPS. The AG1 raw directory is under `data/experiments/clinvar_k562_10000/run_v1/jobs/<case>/attempt_*/raw/`. Copy the files referenced by each `pair.json` along with it, not just the manifest.
+If you use raw cohort artifacts, preserve the directory layout used by `epigenome_lens/query.py`: the AG2 `complete.json` is under `data/alphagenome_v2/campaigns/ag1_manifest_10000_20261113T104100Z/jobs/<case>/` and its `raw` path must resolve on the VPS. The AG1 raw directory is under `data/experiments/clinvar_k562_10000/run_v1/jobs/<case>/attempt_*/raw/`. Copy the files referenced by each `pair.json` along with it, not just the manifest.
 
-The TSVs are loaded at startup. After adding or replacing them, run `docker restart epigenome-lens-api` and check that `/api/status` reports the expected cohort size. Compatible JSON cache entries are read on request and do not require a restart. Neither change requires an image rebuild.
+The TSVs are loaded at startup. After adding or replacing them, run `docker restart epigenome-lens-api` and check that `/api/status` reports the expected cohort size. Only `result.v3.json` entries with schema version `3` are read; legacy JSON files are not migrated or rewritten. Compatible JSON cache entries are read on request and do not require a restart. Neither change requires an image rebuild.
 
 A successful status response or a search hit does not prove that tracks are available. Select at least one public example that has either a compatible JSON cache entry or both required raw artifacts. The cohort search can expose entries without graphs, so restrict the TSVs themselves if you want only a subset to be discoverable.
 

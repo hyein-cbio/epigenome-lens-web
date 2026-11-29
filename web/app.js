@@ -298,21 +298,35 @@ function byokReady(status = serverStatus) {
     && (status.byok_enabled === true || status.live_mode === 'byok');
 }
 
+function mockByok() {
+  return serverStatus?.byok_mock === true;
+}
+
+function acceptsByokKey(key) {
+  return typeof key === 'string' && /^[!-~]{1,512}$/.test(key)
+    && (!mockByok() || /^synthetic-byok-[A-Za-z0-9_-]{8,80}$/.test(key));
+}
+
 function syncByokUi() {
   const ready = byokReady();
-  const keySet = Boolean(tabApiKey);
+  const mock = mockByok();
+  const keySet = acceptsByokKey(tabApiKey);
   const settings = byId('byok-settings');
   const autoLive = byId('auto-live');
   const apiPill = byId('api-status-pill');
   settings.toggleAttribute('data-key-set', keySet);
   settings.querySelector('summary').setAttribute('aria-label', `AlphaGenome API key settings: ${keySet ? 'key set' : 'no key set'}`);
-  autoLive.disabled = !ready || !keySet;
+  autoLive.disabled = mock || !ready || !keySet;
   if (autoLive.disabled) autoLive.checked = false;
   apiPill.className = `api-pill ${ready ? 'live' : 'offline'}`;
-  apiPill.textContent = ready ? 'Cache + BYOK Live' : serverStatus ? 'Cache Only' : 'BYOK Unavailable';
+  apiPill.textContent = ready ? (mock ? 'Mock BYOK · Manual' : 'Cache + BYOK Live') : serverStatus ? 'Cache Only' : 'BYOK Unavailable';
   apiPill.hidden = false;
 
   for (const editor of document.querySelectorAll('.byok-editor')) {
+    const notice = editor.querySelector('.byok-transfer');
+    notice.textContent = mock
+      ? 'Mock mode: enter a synthetic-byok- key only, never a real API key. No requests are sent to AlphaGenome.'
+      : notice.dataset.defaultText;
     editor.querySelector('.byok-status').textContent = keySet
       ? (ready ? 'Key set for this page.' : 'Key set for this page; live queries unavailable.')
       : (ready ? 'No key set. Cached queries are available without a key.' : 'Live BYOK is unavailable on this deployment.');
@@ -352,6 +366,7 @@ function makeKeyEditor({ inline = false } = {}) {
   if (inline) editor.classList.add('byok-inline');
   const input = editor.querySelector('.byok-key-input');
   const transferNotice = editor.querySelector('.byok-transfer');
+  transferNotice.dataset.defaultText = transferNotice.textContent;
   transferNotice.id = inline ? 'byok-inline-transfer' : 'byok-header-transfer';
   input.setAttribute('aria-describedby', transferNotice.id);
   const reveal = editor.querySelector('.byok-reveal');
@@ -371,8 +386,8 @@ function makeKeyEditor({ inline = false } = {}) {
   save.addEventListener('click', () => {
     if (!byokReady()) return;
     const candidate = input.value.trim();
-    if (!/^[!-~]{1,512}$/.test(candidate)) {
-      error.textContent = 'Enter a valid API key without spaces.';
+    if (!acceptsByokKey(candidate)) {
+      error.textContent = mockByok() ? 'Enter a synthetic staging key, not a real API key.' : 'Enter a valid API key without spaces.';
       error.hidden = false;
       input.focus();
       return;
@@ -458,7 +473,7 @@ function responseContainsKey(value, apiKey) {
 
 async function apiPost(path, body, { apiKey } = {}) {
   const live = body.allow_live === true;
-  if (live && (path !== '/api/query' || body.async_mode !== false || !byokReady() || !apiKey || apiKey !== tabApiKey)) {
+  if (live && (path !== '/api/query' || body.async_mode !== false || !byokReady() || !acceptsByokKey(apiKey) || apiKey !== tabApiKey)) {
     throw new Error('Live queries require an API key and an HTTPS BYOK-enabled deployment.');
   }
   const options = {
@@ -907,7 +922,10 @@ function showCacheMissCard(res) {
   if (plan.mlp_note) {
     planBox.append(el('p', plan.mlp_note, 'hint'));
   }
-  card.append(planBox, makeKeyEditor({ inline: true }));
+  card.append(
+    mockByok() ? el('p', 'This is a mock query. No upstream API calls will be made.', 'hint') : planBox,
+    makeKeyEditor({ inline: true }),
+  );
 
   const actions = el('div', undefined, 'feedback-actions');
   if (res.locus) actions.append(sequenceRibbon(res.locus, v.alt));
@@ -915,7 +933,7 @@ function showCacheMissCard(res) {
   const runBtn = el('button', undefined, 'primary-btn');
   runBtn.type = 'button';
   runBtn.id = 'confirm-live-query-btn';
-  runBtn.dataset.runLabel = `Run Live AlphaGenome Query (${condName} · ${plan.expected_prediction_rpcs} API calls)`;
+  runBtn.dataset.runLabel = mockByok() ? 'Run Mock BYOK Query' : `Run Live AlphaGenome Query (${condName} · ${plan.expected_prediction_rpcs} API calls)`;
   runBtn.dataset.liveAllowed = String(res.live_available !== false);
   runBtn.addEventListener('click', () => {
     runVariantQuery({ chrom: v.chrom, pos: v.pos, ref: v.ref, alt: v.alt, condition: cond, allowLive: true });
@@ -1175,7 +1193,7 @@ function handleQueryResponse(res, { requestedTrackId = null, requestedPage = 1, 
   }
   byId('workspace').hidden = true;
   if (res.status === 'cache_miss') {
-    if (autoRun && !fromHistory && res.live_available !== false && byokReady() && tabApiKey && byId('auto-live').checked) {
+    if (autoRun && !fromHistory && res.live_available !== false && byokReady() && !mockByok() && tabApiKey && byId('auto-live').checked) {
       const { chrom, pos, ref, alt, condition } = res.variant;
       return runVariantQuery({ chrom, pos, ref, alt, condition: condition || res.condition?.curie, allowLive: true, requestedTrackId });
     }
@@ -1608,7 +1626,9 @@ function renderWorkspace(payload, { requestedTrackId = null } = {}) {
   const badges = el('div', undefined, 'telemetry-badges');
   // Cache provenance pill
   let cacheLabel = 'From Cache; No API calls';
-  if (cache.tier === 'live_cached') {
+  if (payload.byok_mock === true) {
+    cacheLabel = 'Mock BYOK · No upstream calls · Not cached';
+  } else if (cache.tier === 'live_cached') {
     cacheLabel = `Live Query (${cache.elapsed_seconds}s) · ${formatRpcSummary(cache.rpc)} · Cached`;
   }
   badges.append(el('span', cacheLabel, 'badge ag2'));

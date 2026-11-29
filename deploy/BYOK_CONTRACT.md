@@ -1,6 +1,6 @@
 # AlphaGenome BYOK integration contract
 
-The frontend supports BYOK, but the current cache-only VPS setup does **not** support user API keys. Its [Nginx configuration](nginx-loopback.conf) strips the `X-AlphaGenome-Key` header before forwarding requests to Python. Keep it in cache-only mode until the backend and proxy chain satisfy and pass the checks below. Do not enable the legacy server-owned live path as a substitute.
+The frontend supports BYOK, but the current cache-only VPS setup does **not** support user API keys. Its [Nginx configuration](nginx-loopback.conf) strips the `X-AlphaGenome-Key` header before forwarding requests to Python. Keep it in cache-only mode until the backend and proxy chain satisfy and pass the checks below. The Python backend has no live prediction path.
 
 ## API
 
@@ -17,4 +17,8 @@ The frontend supports BYOK, but the current cache-only VPS setup does **not** su
 3. Using a synthetic sentinel and mocked upstream, check cache hit, missing-key refusal, successful live query, rejected key, upstream failure, timeout/cancellation, and redirects. Verify that the sentinel is absent from logs, traces, job state, and persisted files. Confirm the public cache-only paths never receive it.
 4. Review storage and publication rules for **results separately from key handling**. Only after verifying the no-retention policy in the deployed code and infrastructure should the status endpoint advertise BYOK and the UI's conditional no-storage notice apply.
 
-Frontend checks: `node --test tests/byok.test.cjs` from the repository root. These do not validate the VPS, provider integration, or end-to-end key handling in infrastructure.
+## Local mock checkpoint (not an enable switch)
+
+The local HTTP test harness injects a synchronous mock into `make_handler`. Only that handler advertises `byok_mock: true`, which makes the frontend manual-only. Both sides reject keys outside the `synthetic-byok-` test format. The normal Docker entry point installs no mock, and the production proxy still strips the header. There are no SDK calls, queued jobs, or writes of mock results.
+
+Run the checks in [tests/README.md](../tests/README.md#local-byok-mock). They verify mock failures and emitted responses/logs, not real upstream deadlines, aborted-client cancellation, VPS, or provider key handling. Production capability flags must remain off until those checks pass in a separate HTTPS staging deployment.
