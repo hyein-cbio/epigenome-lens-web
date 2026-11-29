@@ -68,7 +68,7 @@ LENS_TEST_PROXY=1 LENS_TEST_WEB=1 \
 python3 -B -m unittest discover -s tests -p 'test_deployed_api.py' -v
 ```
 
-Use `LENS_TEST_BYOK=closed` instead when verifying a disarmed deployment. The BYOK suite checks that the app status and cache status are independent, the private origin denies anonymous requests, preflight diagnostics are not public, the legacy alias remains cache-only, and invalid requests cannot reach prediction. Its two live-path POSTs are **keyless**; normal runs do not try to exhaust the rate limit. `LENS_TEST_CACHE_ORIGIN` checks the independent cache origin, and `LENS_TEST_MISS_QUERY` expects the known public example to remain a REF-valid cache miss with zero calls. Change that fixture if the example is deliberately cached.
+Use `LENS_TEST_BYOK=closed` instead when verifying a disarmed deployment. For a ready expanded deployment, set `LENS_TEST_LIVE_CONDITIONS` to the whitespace-separated approved CURIEs; leave it unset for K562-only. The BYOK suite checks that the app status and cache status are independent, the private origin denies anonymous requests, preflight diagnostics are not public, the legacy alias remains cache-only, and invalid requests cannot reach prediction. Its two live-path POSTs are **keyless**; normal runs do not try to exhaust the rate limit. `LENS_TEST_CACHE_ORIGIN` checks the independent cache origin, and `LENS_TEST_MISS_QUERY` expects the known public example to remain a REF-valid cache miss with zero calls. Change that fixture if the example is deliberately cached.
 
 ### Optional Vercel rate-limit check
 

@@ -14,8 +14,9 @@ import socket
 from typing import Callable
 from urllib.parse import parse_qs, urlparse
 
-from .live_byok import (PROFILE, ByokBusy, ByokClientDisconnected, ByokKeyRejected,
-                        make_live_provider, supports_variant)
+from .artifacts import K562
+from .live_byok import (ByokBusy, ByokClientDisconnected, ByokKeyRejected, ByokNoObservedTracks,
+                        live_capabilities, make_live_provider, supports_variant)
 from .query import DEFAULT_CACHE_DIR, QueryEngine, ReferenceUnavailable
 
 QUERY_FIELDS = frozenset({"query", "chrom", "pos", "ref", "alt", "condition"})
@@ -105,7 +106,7 @@ def _request_targets_this_server(host_header: str | None, origin_header: str | N
 
 
 def make_handler(engine: QueryEngine, *, byok_mock: Callable[[dict, str], dict] | None = None,
-                 live_provider: Callable[..., dict] | None = None):
+                 live_provider: Callable[..., dict] | None = None, live_conditions=(K562,)):
     """Cache-only unless a synchronous provider is explicitly supplied."""
     if byok_mock is not None and live_provider is not None:
         raise ValueError("Choose either the mock or the live provider")
@@ -186,7 +187,7 @@ def make_handler(engine: QueryEngine, *, byok_mock: Callable[[dict, str], dict] 
         def _send_query_result(self, result: dict, *, allow_live: bool = False) -> None:
             if result["status"] != "cache_miss":
                 return self._send_json(result)
-            supported = byok_mock is not None or (live_provider is not None and supports_variant(result["variant"]))
+            supported = byok_mock is not None or (live_provider is not None and supports_variant(result["variant"], live_conditions))
             if not allow_live:
                 if supported:
                     result = {**result, "live_available": True}
@@ -226,6 +227,9 @@ def make_handler(engine: QueryEngine, *, byok_mock: Callable[[dict, str], dict] 
             except (MockKeyRejected, ByokKeyRejected):
                 return self._send_json({"status": "error", "message": "The BYOK key was rejected."},
                                        HTTPStatus.UNAUTHORIZED)
+            except ByokNoObservedTracks:
+                return self._send_json({"status": "error", "message": "No observed histone or ATAC tracks for this condition."},
+                                       HTTPStatus.UNPROCESSABLE_ENTITY)
             except ByokBusy:
                 return self._send_json({"status": "error", "message": "The BYOK service is busy or rate limited."},
                                        HTTPStatus.TOO_MANY_REQUESTS)
@@ -250,7 +254,7 @@ def make_handler(engine: QueryEngine, *, byok_mock: Callable[[dict, str], dict] 
                         if byok_mock is not None:
                             status["byok_mock"] = True
                         else:
-                            status["live_profile"] = PROFILE
+                            status.update(live_capabilities(live_conditions))
                     return self._send_json(status)
                 if parsed.path == "/api/suggest":
                     return self._send_json(engine.suggest(params.get("q", [""])[0]))

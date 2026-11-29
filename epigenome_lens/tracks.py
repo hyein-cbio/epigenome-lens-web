@@ -74,7 +74,7 @@ def _fine_atac(ref, alt, ctx_start, pos):
             "ref": _round_list(rf, 4), "alt": _round_list(af, 4), "delta": _round_list(af - rf, 4)}
 
 
-def _extract_tracks(raw_manifest: dict, arrays: dict, metadata: dict, pos: int) -> dict:
+def _extract_tracks(raw_manifest: dict, arrays: dict, metadata: dict, pos: int, *, condition=K562) -> dict:
     ctx = raw_manifest["context"]
     ctx_start, ctx_end = int(ctx["start"]), int(ctx["end"])
     bin_start = ((pos - 1) // BIN_BP) * BIN_BP
@@ -139,7 +139,7 @@ def _extract_tracks(raw_manifest: dict, arrays: dict, metadata: dict, pos: int) 
         "n_bins": int(n_coarse),
         "tracks": tracks,
         "fine_atac": fine_atac,
-        "provenance": provenance(raw_manifest),
+        "provenance": provenance(raw_manifest, expected_condition=condition),
     }
 
 

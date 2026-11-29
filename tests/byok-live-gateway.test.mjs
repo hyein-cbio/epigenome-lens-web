@@ -11,7 +11,9 @@ const ENV = { VERCEL_ENV: 'production', VERCEL_GIT_COMMIT_REF: 'main', BYOK_LIVE
   BYOK_LIVE_CF_CLIENT_SECRET: 'test-only-access-token', BYOK_LIVE_SIGNING_KEY: 'a1'.repeat(32), BYOK_LIVE_NETWORK_KEY: 'b1'.repeat(32),
   BYOK_CANARY_CODE_SHA256: createHash('sha256').update(CANARY_CODE).digest('hex') };
 const READY = { live_available: true, live_mode: 'byok', live_manual_only: true, live_profile: 'ag2_k562', live_scope: 'canary' };
-const RESULT = { status: 'ok', ag2: { tracks_bundle: { tracks: [{}] } }, ag1: null, condition: { mlp_applicable: false },
+const RESULT = { status: 'ok', variant: { condition: DATA.condition },
+  ag2: { tracks_bundle: { tracks: [{}], provenance: { condition: DATA.condition } } }, ag1: null,
+  condition: { curie: DATA.condition, mlp_applicable: false },
   cache: { tier: 'byok_live', cache_hit: false, api_calls: 2, rpc: { retries: 0 } } };
 function outgoing({ key = KEY, origin = PUBLIC, url = PUBLIC + '/api/byok/live', body = DATA, extra } = {}) {
   return new Request(url, { method: 'POST', body: JSON.stringify(body), headers: { Origin: origin,
@@ -102,6 +104,30 @@ test('public flag is independent; public scope is signed and permits a different
     return reply(RESULT);
   })(req);
   assert.equal(result.status,200);
+});
+
+test('an expanded worker advertises its presets and mismatched track provenance is refused', async () => {
+  const selected = 'EFO:0001187';
+  const env = {...ENV, BYOK_PUBLIC_ENABLED: '1'};
+  const fields = {live_profile: 'ag2_reference', live_conditions: [DATA.condition, selected]};
+  const readiness = await makeHandler('status', env, async () => reply({...READY, ...fields, live_scope: 'public'}))(
+    new Request(PUBLIC+'/api/byok/status'));
+  assert.deepEqual((await readiness.json()).live_conditions, fields.live_conditions);
+  const request = () => new Request(PUBLIC+'/api/byok/live', {method: 'POST',
+    headers: {Origin: PUBLIC, 'Content-Type': 'application/json', 'X-AlphaGenome-Key': KEY, 'x-vercel-forwarded-for': '192.0.2.1'},
+    body: JSON.stringify({...DATA, condition: selected})});
+  const correct = {...RESULT, variant: {condition: selected}, condition: {curie: selected, mlp_applicable: false},
+    ag2: {tracks_bundle: {tracks: [{}], provenance: {condition: selected}}}};
+  const pass = await makeHandler('live', env, async (_url, opts) => {
+    assert.equal(JSON.parse(opts.body).condition, selected);
+    return reply(correct);
+  })(request());
+  assert.equal(pass.status, 200);
+  const wrong = await makeHandler('live', env, async () => reply({...correct, ag2: RESULT.ag2}))(request());
+  assert.equal(wrong.status, 502);
+  const unobserved = await makeHandler('live', env, async () => reply({detail: KEY}, 422))(request());
+  assert.equal(unobserved.status, 422);
+  assert.equal((await unobserved.text()).includes(KEY), false);
 });
 
 test('keyless public preflight needs the access code and does not enable the release', async () => {

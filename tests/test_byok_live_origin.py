@@ -10,7 +10,7 @@ import unittest
 from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'deploy'))
-from byok_live_origin import CanaryReceipt, Replay, lease_armed, make_release, public_gate_armed, sign
+from byok_live_origin import CanaryReceipt, Replay, lease_armed, make_release, public_gate_armed, read_live_conditions, sign
 from epigenome_lens.query_server import make_http_server
 
 SECRET = b'de' * 32
@@ -77,6 +77,28 @@ class OriginTest(unittest.TestCase):
             self.assertFalse(lease_armed(arm, stop=stop, clock=lambda: 2800))
             stop.touch()
             self.assertFalse(lease_armed(arm, stop=stop, clock=lambda: 1000))
+
+    def test_default_is_k562_and_only_explicit_presets_are_admitted(self):
+        with TemporaryDirectory() as root:
+            path = Path(root) / 'LIVE_CONDITIONS'
+            k562, hepg2 = 'EFO:0002067', 'EFO:0001187'
+            self.assertEqual(read_live_conditions(path), (k562,))
+            path.write_text(k562+'\n'+hepg2+'\n')
+            self.assertEqual(read_live_conditions(path), (k562, hepg2))
+            for entry in (hepg2, k562+'\nEFO:0000000', k562+'\n'+k562):
+                path.write_text(entry+'\n')
+                with self.assertRaises(ValueError):
+                    read_live_conditions(path)
+        engine = Engine()
+        with worker(make_release(engine, lambda *a, **k: self.fail('no RPC'), SECRET, lambda: False,
+                                 public_armed=lambda: True, live_conditions=(k562, hepg2), wall=lambda: int(TIME))) as req:
+            st = req(headers=signed(scope='public'))[1]
+            self.assertEqual((st['live_profile'], st['live_conditions']), ('ag2_reference', [k562,hepg2]))
+            self.assertEqual(req(headers=signed())[1]['live_profile'],'ag2_k562')
+            body = BODY.replace(k562.encode(), b'EFO:0000000')
+            h=signed('POST','/api/query',body=body,key=KEY,scope='public')
+            self.assertEqual(req('POST','/api/query',h,body)[0],400)
+            self.assertEqual(engine.lookups,0)
 
     def test_standing_gate_is_opt_in_excludes_leases_and_honors_stop(self):
         with TemporaryDirectory() as root:

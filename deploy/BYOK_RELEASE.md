@@ -28,6 +28,23 @@ Set only on Production (not Preview), use Secret, copy the 64 lowercase hex char
 3. Only when an operator is ready to monitor, install the separate Production flag. For a time-bounded window use `public-beta.sh open-after-approval`. For standing service install and enable the pinned worker, live Nginx, and health timer, ensure the existing Access ingress starts at boot, and use `public-beta.sh open-service-after-approval`. The UI shows **Cache + BYOK Live** only after the protected origin confirms readiness. Limits stay at 3 provider-query starts per network group and 12 overall per minute, 2 concurrent, and at most two provider RPCs per admitted cache miss.
 4. Stop live immediately by removing `PUBLIC_ENABLED` (and `PUBLIC_ARMED` if doing a beta). The worker stops new dispatch and cancels pending provider work. Use `public-beta.sh close` to verify closure and cache lookup, then unset `BYOK_PUBLIC_ENABLED` if retiring the feature. Leave `ARMED` absent and never delete the prior canary receipt to publish the service.
 
+## Approve built-in live cell lines
+
+The public worker recognizes the same nine presets as the browser: K562, HepG2, GM12878, H1-hESC, A549, HeLa-S3, IMR-90, MCF-7, and HCT116. `Custom…` is not an additional live preset. The default worker remains K562-only. Before expanding it, confirm actual AG2 support and observed core histone/ATAC coverage with the provider. Run the read-only metadata check in a trusted interactive terminal using your own key; it sends no sequences or predictions and prints only per-preset counts. Do not send the key or copy it into the command line or logs.
+
+```bash
+state="$HOME/.local/state/epigenome-lens/byok"
+read -r ref < "$state/runtime.commit"
+read -r image < "$state/runtime/$ref/image.id"
+docker run -it --rm --read-only --cap-drop=ALL --security-opt=no-new-privileges \
+  --tmpfs /tmp:rw,nosuid,nodev,size=32m -e HOME=/tmp -e PYTHONPATH=/check \
+  -v "$PWD/epigenome_lens:/check/epigenome_lens:ro" \
+  -v "$PWD/deploy/byok_ops/check-preset-coverage.py:/check/check.py:ro" \
+  "$image" python -B /check/check.py
+```
+
+After passing the coverage check and a protected prediction check, approve only validated presets in the private `control/LIVE_CONDITIONS` file (one CURIE per line, with K562 included). Close live before writing the file and restarting the updated worker. New Python source requires a new **BYOK** image; a Vercel or Git deployment cannot replace it. Do not rebuild or prune the independent cache because of this upgrade. The worker refuses unknown or duplicate entries, keeps the original K562-only canary route, and reports approved presets to Vercel as `ag2_reference`. The pinned verifier checks the advertised list against the file. Validate it while the live gate is closed before reopening. Removing the file and restarting the worker restores K562-only. The worker does not fill gaps with imputed tracks or tracks from a different condition.
+
 ## Source checkout and installed runtime
 
 Edit only the `main` checkout. [`byok_ops/prepare-runtime.sh`](byok_ops/prepare-runtime.sh) copies the worker, launchers, verifier, and Nginx/systemd templates from an approved **Git commit** into `~/.local/state/epigenome-lens/byok/runtime/<commit>/`. Supply the pinned local Docker image ID separately; the copy does not rebuild the image, deploy, or alter activation controls. Runtime files are read-only and have a checksum manifest. Do not edit a runtime bundle in place.

@@ -67,6 +67,24 @@ test('production gateway carries the key only on the separate live path', async 
   assert.equal(h.requests[1].options.headers['X-AlphaGenome-Key'], undefined);
 });
 
+test('only advertised dropdown presets are offered in the expanded profile', () => {
+  const h = harness();
+  const html = readFileSync(join(__dirname, '../web/index.html'), 'utf8');
+  const ids = [...html.matchAll(/<option value="(EFO:[0-9]+)"/g)].map(match => match[1]);
+  assert.equal(ids.length, 9);
+  h.run(`serverStatus = { live_mode: 'byok', live_available: true, live_via_gateway: true,
+    live_manual_only: true, live_profile: 'ag2_reference', live_conditions: ${JSON.stringify(ids)} };`);
+  for (const condition of ids) {
+    const miss = {...liveCacheMiss, variant: {...liveQueryVariant, condition}};
+    assert.equal(h.run(`canOfferLive(${JSON.stringify(miss)})`), true, condition);
+  }
+  const unknown = {...liveCacheMiss, variant: {...liveQueryVariant, condition: 'EFO:0000000'}};
+  assert.equal(h.run(`canOfferLive(${JSON.stringify(unknown)})`), false);
+  h.run(`serverStatus.live_conditions = ['EFO:0002067'];`);
+  const unapproved = {...liveCacheMiss, variant: {...liveQueryVariant, condition: 'EFO:0001187'}};
+  assert.equal(h.run(`canOfferLive(${JSON.stringify(unapproved)})`), false);
+});
+
 function themeHarness() {
   const makeTarget = () => ({
     attributes: {},

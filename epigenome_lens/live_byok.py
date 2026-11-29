@@ -12,10 +12,13 @@ import numpy as np
 
 from .artifacts import K562, verify_files
 from .cohort import CHROM_LENGTHS, THRESHOLDS
+from .query import CELL_TYPE_PRESETS
 from .reference import read_sequence
 from .tracks import BIN_BP, CORE_MARKS, _extract_tracks, summarize_perturbations
 
 PROFILE = "ag2_k562"
+REFERENCE_PROFILE = "ag2_reference"
+PRESET_CONDITIONS = tuple(row["curie"] for row in CELL_TYPE_PRESETS)
 SDK_VERSION = "2.0.0"
 MODEL_VERSION = "ALL_FOLDS"
 CONTEXT_BP = 16_384
@@ -29,6 +32,10 @@ STOP_FILE = Path(__file__).resolve().parents[1] / "data/runtime/alphagenome-v2.S
 
 class ByokKeyRejected(Exception):
     """The provider rejected the request credential."""
+
+
+class ByokNoObservedTracks(Exception):
+    """The provider returned no matching observed tracks for the requested biosample."""
 
 
 class ByokBusy(Exception):
@@ -59,8 +66,14 @@ def _wait_for_rpc(call, disconnected, wait_expired):
             call.cancel()
 
 
-def supports_variant(variant: dict) -> bool:
-    return (variant["condition"] == K562
+def live_capabilities(conditions):
+    if tuple(conditions) == (K562,):
+        return {"live_profile": PROFILE}
+    return {"live_profile": REFERENCE_PROFILE, "live_conditions": list(conditions)}
+
+
+def supports_variant(variant: dict, conditions=PRESET_CONDITIONS) -> bool:
+    return (variant["condition"] in conditions
             and ((variant["pos"] - 1) // BIN_BP + 1) * BIN_BP <= CHROM_LENGTHS[variant["chrom"]])
 
 
@@ -80,12 +93,12 @@ def _alleles(fasta_path: Path, variant: dict, bounds: tuple[int, int]) -> tuple[
     return reference, reference[:offset] + variant["alt"] + reference[offset + 1:]
 
 
-def _memo_identity(sequence, interval):
+def _memo_identity(sequence, interval, condition=K562):
     # Match archived ConservativeClient.predict_sequence's AG2 identity exactly.
     return {"sequence_sha256": hashlib.sha256(sequence.encode()).hexdigest(),
             "interval": {"chromosome": interval.chromosome, "start": interval.start, "end": interval.end},
             "outputs": list(OUTPUTS), "model_version": MODEL_VERSION, "sdk": SDK_VERSION,
-            "organism": "HOMO_SAPIENS", "api_version": "v2", "condition": K562, "assembly": "hg38"}
+            "organism": "HOMO_SAPIENS", "api_version": "v2", "condition": condition, "assembly": "hg38"}
 
 
 def _read_memo(memo_root, identity, interval, read_tsv):
@@ -114,7 +127,7 @@ def _read_memo(memo_root, identity, interval, read_tsv):
     return tracks
 
 
-def _channels(ref, alt, kind: str, interval: tuple[str, int, int]):
+def _channels(ref, alt, kind: str, interval: tuple[str, int, int], condition=K562):
     expected_resolution = 128 if kind == "histone" else 1
     if ref.resolution != expected_resolution or alt.resolution != expected_resolution:
         raise ValueError("unexpected AG2 resolution")
@@ -127,9 +140,9 @@ def _channels(ref, alt, kind: str, interval: tuple[str, int, int]):
     if [tuple(row.get(k) for k in fields) for row in left] != [tuple(row.get(k) for k in fields) for row in right]:
         raise ValueError("AG2 REF/ALT channel mismatch")
     indexes = [i for i, row in enumerate(left)
-               if row.get("biosample_curie") == K562 and row.get("imputation_mode") == "observed"
+               if row.get("biosample_curie") == condition and row.get("imputation_mode") == "observed"
                and (kind == "atac" or row.get("histone_mark") in CORE_MARKS[:-1])]
-    if not indexes:
+    if not indexes and condition == K562:
         raise ValueError("missing observed K562 tracks")
     arrays = []
     for track in (ref, alt):
@@ -147,18 +160,30 @@ def _channels(ref, alt, kind: str, interval: tuple[str, int, int]):
 def _live_payload(preflight: dict, pairs: dict, bounds: tuple[int, int], api_calls: int = 2) -> dict:
     variant = preflight["variant"]
     start, end = bounds
+    condition = variant["condition"]
     metadata, specs = {}, {}
     arrays = {"ref": {}, "alt": {}}
     for kind in ("histone", "atac"):
-        ref, alt, metadata[kind], resolution = _channels(*pairs[kind], kind, (variant["chrom"], start, end))
+        left, right = pairs[kind]
+        if condition != K562 and left is None and right is None:
+            # Preserve the bin grid without inventing signal for an unreturned assay.
+            resolution = 128 if kind == "histone" else 1
+            ref = alt = np.empty((CONTEXT_BP // resolution, 0), dtype=np.float32)
+            metadata[kind] = []
+        else:
+            if left is None or right is None:
+                raise ValueError("AG2 REF/ALT output mismatch")
+            ref, alt, metadata[kind], resolution = _channels(left, right, kind, (variant["chrom"], start, end), condition)
         arrays["ref"][kind], arrays["alt"][kind] = ref, alt
         specs[kind] = {"resolution": resolution}
+    if not any(metadata.values()):
+        raise ByokNoObservedTracks()
     manifest = {
-        "schema": 2, "api_version": "v2", "condition": K562, "track_policy": "observed",
+        "schema": 2, "api_version": "v2", "condition": condition, "track_policy": "observed",
         "sdk_version": SDK_VERSION, "model_version": MODEL_VERSION,
         "context": {"chrom": variant["chrom"], "start": start, "end": end}, "alleles": {"ref": specs},
     }
-    tracks = _extract_tracks(manifest, arrays, metadata, variant["pos"])
+    tracks = _extract_tracks(manifest, arrays, metadata, variant["pos"], condition=condition)
     return {
         "status": "ok", "variant": variant, "condition": {**preflight["condition"], "mlp_applicable": False},
         "sequence_context": preflight["locus"], "thresholds": THRESHOLDS,
@@ -182,7 +207,7 @@ def make_live_provider(fasta_path: Path, *, memo_root: Path | None = None):
 
     output_types = (dna_client.OutputType.CHIP_HISTONE, dna_client.OutputType.ATAC)
     slots = BoundedSemaphore(2)
-    condition = model_condition.from_curies([K562]).to_proto()
+    conditions = {curie: model_condition.from_curies([curie]).to_proto() for curie in PRESET_CONDITIONS}
 
     def predict(preflight: dict, key: str, *, disconnected) -> dict:
         _check_client(disconnected)
@@ -195,7 +220,8 @@ def make_live_provider(fasta_path: Path, *, memo_root: Path | None = None):
             bounds = _window(variant)
             interval = genome.Interval(variant["chrom"], *bounds)
             alleles = _alleles(fasta_path, variant, bounds)
-            results = [_read_memo(memo_root, _memo_identity(seq, interval), interval, pd.read_csv)
+            curie = variant["condition"]
+            results = [_read_memo(memo_root, _memo_identity(seq, interval, curie), interval, pd.read_csv)
                        if memo_root is not None else None for seq in alleles]
             misses = sum(result is None for result in results)
             if misses:
@@ -218,7 +244,7 @@ def make_live_provider(fasta_path: Path, *, memo_root: Path | None = None):
                         request = dna_model_service_pb2.PredictSequenceRequest(
                             sequence=sequence, organism=dna_client.Organism.HOMO_SAPIENS.to_proto(),
                             requested_outputs=[o.to_proto() for o in output_types], model_version=MODEL_VERSION,
-                            condition=condition,
+                            condition=conditions[curie],
                         )
                         try:
                             call = stub.PredictSequence.future(
@@ -238,9 +264,12 @@ def make_live_provider(fasta_path: Path, *, memo_root: Path | None = None):
                         for name, output_type in zip(("chip_histone", "atac"), output_types):
                             matches = [o.track_data for o in response.outputs
                                        if o.output_type == output_type.to_proto() and o.HasField("track_data")]
-                            if len(matches) != 1:
-                                raise ValueError("expected one AG2 result for each requested output")
-                            output[name] = track_data_utils.from_protos(matches[0], interval=interval)
+                            if not matches and curie != K562:
+                                output[name] = None
+                            else:
+                                if len(matches) != 1:
+                                    raise ValueError("expected one AG2 result for each requested output")
+                                output[name] = track_data_utils.from_protos(matches[0], interval=interval)
                         results[i] = output
             _check_client(disconnected)
             pairs = {kind: tuple(result[name] for result in results)

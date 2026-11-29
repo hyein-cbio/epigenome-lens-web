@@ -14,10 +14,10 @@ K562 = "EFO:0002067"
 CONTEXT_WIDTHS = (16_384, 131_072, 524_288, 1_048_576)
 
 
-def pair_contract(manifest):
+def pair_contract(manifest, *, expected_condition=K562):
     schema = manifest.get("schema")
     if schema == 1:
-        if manifest.get("api_version", "v1") != "v1":
+        if expected_condition != K562 or manifest.get("api_version", "v1") != "v1":
             raise ValueError("AG2 cannot use legacy schema 1")
         return {"api_version": "v1", "condition": K562, "track_policy": "observed"}
     if schema != 2 or manifest.get("api_version") != "v2":
@@ -27,8 +27,8 @@ def pair_contract(manifest):
     result = {key: manifest[key] for key in ("api_version", "condition", "track_policy")}
     if result["track_policy"] not in ("observed", "supported"):
         raise ValueError("invalid AG2 track policy")
-    if result["condition"] != K562:
-        raise ValueError("K562 heads require the K562 reference condition")
+    if result["condition"] != expected_condition:
+        raise ValueError("unexpected pair reference condition")
     if not manifest.get("sdk_version") or not manifest.get("model_version"):
         raise ValueError("AG2 provenance requires SDK and checkpoint")
     return result
@@ -42,8 +42,8 @@ def validate_metadata(rows, api_version, condition=K562):
         raise ValueError("missing or unknown AG2 imputation_mode")
 
 
-def provenance(manifest):
-    return {**pair_contract(manifest), "sdk_version": manifest.get("sdk_version", "historical-unrecorded"),
+def provenance(manifest, *, expected_condition=K562):
+    return {**pair_contract(manifest, expected_condition=expected_condition), "sdk_version": manifest.get("sdk_version", "historical-unrecorded"),
             "model_version": manifest.get("model_version", "historical-unrecorded")}
 
 

@@ -12,7 +12,9 @@ from threading import Lock
 from time import monotonic, time
 
 from byok_admission import Admission
-from epigenome_lens.live_byok import ByokClientDisconnected, ByokBusy, PROFILE, STOP_FILE, make_live_provider, supports_variant
+from epigenome_lens.artifacts import K562
+from epigenome_lens.live_byok import (ByokClientDisconnected, ByokBusy, PRESET_CONDITIONS, STOP_FILE,
+                                     live_capabilities, make_live_provider, supports_variant)
 from epigenome_lens.query_server import LIVE_KEY, QueryEngine, make_handler, make_http_server
 
 SKEW = 30
@@ -100,7 +102,19 @@ class Replay:
             return True
 
 
-def make_release(engine, provider, secret, armed, *, public_armed=None, admission=None, replay=None, receipt=None, wall=time):
+def read_live_conditions(path):
+    if not marker_present(path):
+        return (K562,)
+    if path.is_symlink() or not path.is_file():
+        raise ValueError('Expected a regular live conditions file')
+    chosen = path.read_text(encoding='ascii').splitlines()
+    if K562 not in chosen or len(set(chosen)) != len(chosen) or not set(chosen) <= set(PRESET_CONDITIONS):
+        raise ValueError('Approve K562 and only named presets, once per line')
+    return tuple(c for c in PRESET_CONDITIONS if c in chosen)
+
+
+def make_release(engine, provider, secret, armed, *, public_armed=None, admission=None, replay=None, receipt=None,
+                 live_conditions=(K562,), wall=time):
     admission = admission if admission is not None else Admission()
     replay = replay if replay is not None else Replay()
     release_context = ContextVar('release_scope', default='canary')
@@ -117,7 +131,7 @@ def make_release(engine, provider, secret, armed, *, public_armed=None, admissio
             raise ByokClientDisconnected()
         return result
 
-    class Handler(make_handler(engine, live_provider=guarded)):
+    class Handler(make_handler(engine, live_provider=guarded, live_conditions=live_conditions)):
         def log_request(self, code='-', size='-'):
             if getattr(self, 'release_scope', None) == 'public' and self.command == 'POST':
                 self.log_message('BYOK public: HTTP %s', code)
@@ -135,8 +149,9 @@ def make_release(engine, provider, secret, armed, *, public_armed=None, admissio
                 return
             scope = self.release_scope
             enabled = scope_armed(scope) and (scope != 'canary' or receipt is None or receipt.available())
+            conditions = live_conditions if scope == 'public' else (K562,)
             self._send_json({'live_available': enabled, 'live_mode': 'byok' if enabled else 'off',
-                             'live_manual_only': True, 'live_profile': PROFILE, 'live_scope': scope})
+                             'live_manual_only': True, 'live_scope': scope, **live_capabilities(conditions)})
 
         def do_POST(self):
             original = self.rfile
@@ -199,6 +214,7 @@ def make_release(engine, provider, secret, armed, *, public_armed=None, admissio
                     variant = json.loads(body)
                     if (not isinstance(variant, dict) or set(variant) != {'chrom', 'pos', 'ref', 'alt', 'condition', 'allow_live', 'async_mode'}
                             or variant['allow_live'] is not True or variant['async_mode'] is not False
+                            or type(variant['condition']) is not str or variant['condition'] not in live_conditions
                             or (scope == 'canary' and receipt is not None and any(variant[k] != v for k, v in CANARY.items()))):
                         raise ValueError()
                 except (UnicodeError, ValueError):
@@ -210,7 +226,7 @@ def make_release(engine, provider, secret, armed, *, public_armed=None, admissio
             return True
 
         def _send_query_result(self, result, *, allow_live=False):
-            if not allow_live or result['status'] != 'cache_miss' or not supports_variant(result['variant']):
+            if not allow_live or result['status'] != 'cache_miss' or not supports_variant(result['variant'], live_conditions):
                 return super()._send_query_result(result, allow_live=allow_live)
             release, retry = admission.admit(self.network_bucket)
             if release is None:
@@ -246,5 +262,6 @@ if __name__ == '__main__':
 
     receipt = CanaryReceipt('/byok-receipts/spent')
     with make_http_server('127.0.0.1', 18889, make_release(
-            engine, provider, secret, canary_armed, public_armed=public_armed, receipt=receipt)) as server:
+            engine, provider, secret, canary_armed, public_armed=public_armed, receipt=receipt,
+            live_conditions=read_live_conditions(state / 'LIVE_CONDITIONS'))) as server:
         server.serve_forever()

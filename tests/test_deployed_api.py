@@ -15,6 +15,7 @@ WEB = os.environ.get("LENS_TEST_WEB") == "1"
 CACHE_ORIGIN = os.environ.get("LENS_TEST_CACHE_ORIGIN")
 MISS_QUERY = os.environ.get("LENS_TEST_MISS_QUERY")
 BYOK = os.environ.get("LENS_TEST_BYOK")
+LIVE_CONDITIONS = os.environ.get("LENS_TEST_LIVE_CONDITIONS", "").split()
 ALIAS = os.environ.get("LENS_TEST_BYOK_ALIAS")
 PRIVATE_ORIGIN = os.environ.get("LENS_TEST_BYOK_ORIGIN")
 RATE_LIMIT = os.environ.get("LENS_TEST_EDGE_RATE_LIMIT") == "1"
@@ -126,7 +127,12 @@ class DeployedByokTest(unittest.TestCase):
         ready = assert_uncached_json(self, request(BASE, "GET", "/api/byok/status"))
         expected = {"live_available": BYOK == "ready"}
         if BYOK == "ready":
-            expected.update(live_mode="byok", live_profile="ag2_k562", live_manual_only=True, live_via_gateway=True)
+            expected.update(live_mode="byok", live_manual_only=True, live_via_gateway=True)
+            if LIVE_CONDITIONS:
+                self.assertCountEqual(ready.get("live_conditions", []), LIVE_CONDITIONS)
+                expected.update(live_profile="ag2_reference", live_conditions=ready["live_conditions"])
+            else:
+                expected["live_profile"] = "ag2_k562"
         self.assertEqual(ready, expected)
         cache = assert_uncached_json(self, request(BASE, "GET", "/api/status"))
         self.assertIs(cache["live_available"], False)

@@ -12,7 +12,7 @@ The [end-to-end runbook](PRODUCTION_RUNBOOK.md) shows which service handles each
 | `GET /api/byok/status` | Canonical live readiness. A disabled or unhealthy origin produces `{"live_available": false}`. | None |
 | `POST /api/byok/live` | Manual, same-origin synchronous lookup. Cache and REF are checked again at the worker. | User's own `X-AlphaGenome-Key` header only |
 
-The old Vercel alias always reports live unavailable. A ready public status includes `live_available: true`, `live_mode: "byok"`, `live_profile: "ag2_k562"`, `live_manual_only: true`, and `live_via_gateway: true`. Readiness depends on both the Production gateway flag and its matching VPS gate. `/api/byok/status?preflight=public` is an operator-only diagnostic, not a public readiness API. Cloudflare's private host path `/api/byok/query` is **not** a browser endpoint.
+The old Vercel alias always reports live unavailable. A ready public status includes `live_available: true`, `live_mode: "byok"`, `live_profile: "ag2_k562"`, `live_manual_only: true`, and `live_via_gateway: true`. An explicitly expanded worker instead uses `live_profile: "ag2_reference"` with `live_conditions` listing its approved preset CURIEs. `ag2_k562` remains the legacy and default K562-only profile. Readiness depends on both the Production gateway flag and its matching VPS gate. `/api/byok/status?preflight=public` is an operator-only diagnostic, not a public readiness API. Cloudflare's private host path `/api/byok/query` is **not** a browser endpoint.
 
 ### Live request shape
 
@@ -30,7 +30,7 @@ Send only this set of fields, with no query string. This is a format example, no
 }
 ```
 
-The JSON is for a human GRCh38 SNV: `pos` is a positive one-based integer, the chromosome is `chr1`–`chr22`, `chrX`, or `chrY`, and `ref` and `alt` are different uppercase single bases. Only K562 (`EFO:0002067`) is supported for live inference. The worker validates the reference and supported bin bounds. Raw sequence uploads, arbitrary conditions, multi-base alleles, queue submission, and sharing provider keys are not part of this API.
+The JSON is for a human GRCh38 SNV: `pos` is a positive one-based integer, the chromosome is `chr1`–`chr22`, `chrX`, or `chrY`, and `ref` and `alt` are different uppercase single bases. K562 (`EFO:0002067`) is the default; expanded live inference is restricted to dropdown presets advertised by the worker. `Custom…` is not an additional live condition. The worker validates the reference, approved condition and supported bin bounds. Raw sequence uploads, arbitrary conditions, multi-base alleles, queue submission, and sharing provider keys are not part of this API.
 
 The browser first checks the cache and offers a live action for a supported miss in an enabled deployment. It never automatically runs live on URL open, refresh, or history navigation. A concurrent cache fill can still turn a live-path request into a cache hit with no provider calls; on a real live miss the worker produces observed AG2 histone and ATAC tracks from two calls, without AG1 or frozen MLP scores. The frontend labels the latter **Live AG2 BYOK · Result not stored**. New live results are not written to disk or to a shared cache.
 
@@ -41,6 +41,7 @@ The browser first checks the cache and offers a live action for a supported miss
 | `400` or `405` | Unsupported request shape, Origin, or method. |
 | `401` | No usable AlphaGenome key, or the provider rejected the supplied key. |
 | `403` | Protected preflight or private origin authorization failed. |
+| `422` | No observed core histone or ATAC tracks for that cell line. The worker never substitutes another condition or imputed tracks. |
 | `429` | Edge, worker, or provider capacity. Respect a valid `Retry-After` if present. Do not retry automatically. An edge error need not have the same JSON shape as an app response. |
 | `502`, `503`, `504` | The live operation could not complete, was unavailable, or met a deadline. The app does not return raw origin/provider errors. Check status and diagnostics without retrying with a key. |
 

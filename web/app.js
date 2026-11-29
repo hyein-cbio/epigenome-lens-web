@@ -304,10 +304,16 @@ function mockByok() {
   return serverStatus?.byok_mock === true;
 }
 
+function ag2Conditions(status = serverStatus) {
+  if (status?.live_profile === 'ag2_k562') return [DEFAULT_CONDITION];
+  return status?.live_profile === 'ag2_reference' && Array.isArray(status.live_conditions)
+    ? status.live_conditions.filter(c => Object.hasOwn(CONDITION_LABELS, c)) : [];
+}
+
 function acceptsByokKey(key) {
   if (typeof key !== 'string') return false;
   if (mockByok()) return /^synthetic-byok-[A-Za-z0-9_-]{8,80}$/.test(key);
-  if (serverStatus?.live_profile === 'ag2_k562') return /^[A-Za-z0-9_-]{16,512}$/.test(key) && !key.startsWith('synthetic-byok-');
+  if (ag2Conditions().length) return /^[A-Za-z0-9_-]{16,512}$/.test(key) && !key.startsWith('synthetic-byok-');
   return /^[!-~]{1,512}$/.test(key);
 }
 
@@ -319,9 +325,9 @@ function canOfferLive(res) {
   if (!byokReady()) return false;
   if (serverStatus?.live_via_gateway !== true) return res.live_available !== false;
   // The public cache backend always advertises false. Only offer this for a
-  // validated K562 cache miss; the private worker rechecks the variant and cache.
+  // validated cache miss in an advertised preset; the worker rechecks both.
   const v = res.variant;
-  return res.status === 'cache_miss' && !!v && v.condition === DEFAULT_CONDITION
+  return res.status === 'cache_miss' && !!v && ag2Conditions().includes(v.condition)
     && /^chr(?:[1-9]|1[0-9]|2[0-2]|X|Y)$/.test(v.chrom) && Number.isSafeInteger(v.pos)
     && v.pos > 0 && /^[ACGT]$/.test(v.ref) && /^[ACGT]$/.test(v.alt) && v.ref !== v.alt;
 }
@@ -530,6 +536,7 @@ async function apiPost(path, body, { apiKey } = {}) {
       if (request.signal.aborted) throw new LiveQueryCancelled();
       if (!res.ok) {
         if (res.status === 429) return { status: 'error', message: 'Live query rate limit reached. Try again later.' };
+        if (res.status === 422) return { status: 'error', message: 'No observed histone or ATAC tracks for this cell line.' };
         throw new Error(LIVE_REQUEST_ERROR);
       }
       const json = await res.json();
@@ -565,10 +572,12 @@ async function refreshStatus() {
     ]);
     serverStatus = cache;
     if (location.hostname === primary || location.hostname === productionAlias) {
+      const conditions = ag2Conditions(readiness);
       const enabled = readiness?.live_available === true && readiness.live_via_gateway === true
-        && readiness.live_mode === 'byok' && readiness.live_profile === 'ag2_k562' && readiness.live_manual_only === true;
+        && readiness.live_mode === 'byok' && conditions.length > 0 && readiness.live_manual_only === true;
       serverStatus = { ...cache, live_available: enabled, live_via_gateway: enabled, byok_enabled: enabled,
-        byok_mock: false, live_mode: enabled ? 'byok' : 'off', live_profile: enabled ? 'ag2_k562' : null, live_manual_only: true };
+        byok_mock: false, live_mode: enabled ? 'byok' : 'off', live_profile: enabled ? readiness.live_profile : null,
+        live_conditions: enabled ? conditions : [], live_manual_only: true };
     }
     syncByokUi();
     renderExamples();
@@ -935,7 +944,7 @@ function showError(message, locusInfo, errPayload) {
 
 function showCacheMissCard(res) {
   const v = res.variant;
-  const ag2Only = serverStatus?.live_profile === 'ag2_k562';
+  const ag2Only = ag2Conditions().length > 0;
   const plan = ag2Only ? {
     expected_prediction_rpcs: 2, breakdown: ['AG2 REF', 'AG2 ALT'],
     ag1_reason: 'AG1 and frozen MLP scores are not run for this live query.',

@@ -29,7 +29,8 @@ class LiveByokTransportTest(unittest.TestCase):
         self.memo = self.root / "memo"
         fixtures = create_fixtures(np, self.root)
         self.fasta = fixtures["fasta_path"]
-        self.preflight = QueryEngine(**fixtures).query_variant(query="chr1:6001 A>C")
+        self.engine = QueryEngine(**fixtures)
+        self.preflight = self.engine.query_variant(query="chr1:6001 A>C")
         self.variant = self.preflight["variant"]
         self.interval = SimpleNamespace(chromosome="chr1", start=0, end=16_384)
         self.alleles = live_byok._alleles(self.fasta, self.variant, (0, 16_384))
@@ -122,6 +123,65 @@ class LiveByokTransportTest(unittest.TestCase):
         self.assertEqual(cached["cache"]["tier"], "byok_memo")
         self.assertEqual(cached["cache"]["api_calls"], 0)
         self.assertIs(cached["cache"]["cache_hit"], True)
+
+    @unittest.skipUnless(importlib.util.find_spec("alphagenome"), "optional pinned BYOK SDK not installed")
+    def test_each_preset_carries_its_condition_and_returns_only_matching_observed_tracks(self):
+        from alphagenome.models.v2 import dna_client, model_condition, track_data_utils
+        from alphagenome.protos.v2 import dna_model_service_pb2_grpc
+        import grpc
+        import pandas as pd
+
+        # The browser menu must not offer a preset the server does not recognize.
+        import re
+        page = Path(__file__).resolve().parents[1] / 'web/index.html'
+        if page.is_file():
+            self.assertEqual(tuple(re.findall(r'<option value="(EFO:[0-9]+)"', page.read_text())),
+                             self.live.PRESET_CONDITIONS)
+        names = (dna_client.OutputType.CHIP_HISTONE.to_proto(), dna_client.OutputType.ATAC.to_proto())
+        outputs = [SimpleNamespace(output_type=name, track_data=res, HasField=lambda _: True)
+                   for name, res in zip(names, (128, 1))]
+        stub = MagicMock()
+        stub.PredictSequence.future.return_value.result.return_value = SimpleNamespace(outputs=outputs)
+        stub.PredictSequence.future.return_value.done.return_value = True
+
+        def decode(resolution, *, interval):
+            # The extra columns must not appear, even when they look like a green signal.
+            modes = [(condition, 'observed'), (condition, 'imputed_supported'), ('EFO:0000000', 'observed')]
+            if condition == 'EFO:0001187' and resolution == 1:
+                modes = modes[1:]  # Supports partial coverage, not imputed fallback.
+            rows = [{"biosample_curie": curie, "imputation_mode": mode, "histone_mark": "H3K27ac", "name": str(i)}
+                    for i, (curie, mode) in enumerate(modes)]
+            return SimpleNamespace(values=self.np.ones((16_384 // resolution, len(rows)), dtype=self.np.float32),
+                                   resolution=resolution, interval=interval, metadata=pd.DataFrame(rows))
+
+        with patch.object(grpc, 'secure_channel'), patch.object(self.live, 'STOP_FILE', self.root/'absent.STOP'), \
+                patch.object(dna_model_service_pb2_grpc, 'DnaModelServiceV2Stub', return_value=stub), \
+                patch.object(track_data_utils, 'from_protos', side_effect=decode):
+            provider = self.live.make_live_provider(self.fasta)
+            for condition in self.live.PRESET_CONDITIONS:
+                with self.subTest(condition=condition):
+                    stub.PredictSequence.future.reset_mock()
+                    stub.PredictSequence.future.return_value.result.return_value = SimpleNamespace(
+                        outputs=outputs[1:] if condition == 'EFO:0001203' else outputs)
+                    preview = self.engine.query_variant(query='chr1:6001 A>C', condition=condition)
+                    result = provider(preview,'local-fixture-only',disconnected=lambda:False)
+                    expected = model_condition.from_curies([condition]).to_proto()
+                    calls = stub.PredictSequence.future.call_args_list
+                    self.assertEqual(len(calls),2)
+                    self.assertTrue(all(c.args[0].condition == expected for c in calls))
+                    self.assertEqual(result['cache']['api_calls'],2)
+                    self.assertEqual(result['condition']['curie'],condition)
+                    self.assertFalse(result['condition']['mlp_applicable'])
+                    self.assertIsNone(result['ag1'])
+                    bundle=result['ag2']['tracks_bundle']
+                    self.assertEqual(bundle['provenance']['condition'],condition)
+                    self.assertEqual(len(bundle['tracks']), 1 if condition in ('EFO:0001187', 'EFO:0001203') else 2)
+                    self.assertTrue(all(t['imputation_mode']=='observed' for t in bundle['tracks']))
+            condition = 'EFO:0001187'
+            stub.PredictSequence.future.return_value.result.return_value = SimpleNamespace(outputs=[])
+            preview = self.engine.query_variant(query='chr1:6001 A>C', condition=condition)
+            with self.assertRaises(self.live.ByokNoObservedTracks):
+                provider(preview, 'local-fixture-only', disconnected=lambda:False)
 
     @unittest.skipUnless(importlib.util.find_spec("alphagenome"), "optional pinned BYOK SDK not installed")
     def test_loopback_grpc_protobuf_and_rpc_cancellation(self):

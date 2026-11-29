@@ -43,7 +43,17 @@ def request(host, path, ip=None, *, code=None, data=None):
         return status, fields, json.loads(raw)
 
 
+def condition_profile(data, approved):
+    if approved == {'EFO:0002067'}:
+        return {'live_profile': 'ag2_k562'}
+    actual = data.get('live_conditions')
+    assert isinstance(actual, list) and len(actual) == len(approved) and set(actual) == approved, 'Worker condition list differs from the approved file'
+    return {'live_profile': 'ag2_reference', 'live_conditions': actual}
+
+
 def check(mode, flag, probe_post=False):
+    config = STATE / 'control/LIVE_CONDITIONS'
+    approved = set(config.read_text().splitlines()) if config.is_file() else {'EFO:0002067'}
     code = (STATE / "canary-code").read_text().strip()
     assert re.fullmatch(r"[a-f0-9]{64}", code)
     for i, ip in enumerate(addresses(SITE)):
@@ -51,12 +61,13 @@ def check(mode, flag, probe_post=False):
         assert status == 200 and type(data.get("public_flag")) is bool and "no-store" in headers.get("cache-control", ""), "Protected preflight failed"
         enabled = data["public_flag"]
         assert flag == "any" or enabled is (flag == "on"), "Unexpected public environment flag"
-        assert data == {"preflight_ok": True, "live_available": mode == "ready", "live_profile": "ag2_k562", "public_flag": enabled}
+        profile = condition_profile(data, approved)
+        assert data == {"preflight_ok": True, "live_available": mode == "ready", "public_flag": enabled, **profile}
         status, headers, public = request(SITE, "/api/byok/status", ip)
         assert status == 200 and "no-store" in headers.get("cache-control", "")
         expected = {"live_available": mode == "ready"}
         if mode == "ready":
-            expected.update(live_mode="byok", live_profile="ag2_k562", live_manual_only=True, live_via_gateway=True)
+            expected.update(live_mode="byok", live_manual_only=True, live_via_gateway=True, **profile)
         assert public == expected
         if probe_post and i == 0:
             status, _, _ = request(SITE, "/api/byok/live", ip, data={})
