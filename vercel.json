@@ -7,7 +7,7 @@
   "rewrites": [
     {
       "source": "/api/:path*",
-      "destination": "https://epigenome-lens.hyeincho.com/api/:path*"
+      "destination": "https://cache.epigenome-lens.cc/api/:path*"
     }
   ]
 }

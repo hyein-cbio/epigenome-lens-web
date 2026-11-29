@@ -8,7 +8,9 @@ Browser -> Vercel /api/* -> HTTPS public Cloudflare hostname
         -> Docker API 127.0.0.1:8780 (epigenome_lens.query_server)
 ```
 
-The production origin is `https://epigenome-lens-web.vercel.app` (allowed in [`nginx-loopback.conf`](nginx-loopback.conf)). [`vercel.json`](../vercel.json) rewrites its `/api/*` requests to `https://epigenome-lens.hyeincho.com/api/*`; that Cloudflare hostname maps to `http://127.0.0.1:8781`. The Python module path never appears in the public URL.
+The production frontend is `https://epigenome-lens.cc`; `https://epigenome-lens-web.vercel.app` remains an alias. Both exact HTTPS Origins are allowed by [`nginx-loopback.conf`](nginx-loopback.conf). [`vercel.json`](../vercel.json) rewrites their `/api/*` requests to `https://cache.epigenome-lens.cc/api/*`, a Cloudflare Tunnel hostname mapped to `http://127.0.0.1:8781`. Successful rewritten API responses carry `X-Lens-Cache-Origin: cache.epigenome-lens.cc`. The Python module path never appears in the public URL.
+
+Attach the apex `epigenome-lens.cc` to the Vercel **Production** environment in **Settings → Domains** and set the Vercel-assigned record in Cloudflare with **DNS only**. The apex does not point at the Tunnel; the cache API uses its own proxied `cache` DNS name. Do not re-enable zone-wide Bot Fight Mode on the old zone until both frontend hostnames demonstrably use the independent cache origin; keep it off in the new zone for the Vercel server hop.
 
 ## Before you start
 
@@ -125,13 +127,13 @@ sudo apt-get install --no-install-recommends cloudflared
 
 1. In the [Cloudflare dashboard](https://dash.cloudflare.com/?to=/:account/tunnels), open **Networking -> Tunnels** and create a [remotely managed tunnel](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/get-started/create-remote-tunnel/), for example `epigenome-lens-api-prod`. The tunnel name is independent of its DNS hostname.
 2. Choose the Linux connector instructions and run the dashboard's `sudo cloudflared service install` command on the VPS. Check `systemctl is-active cloudflared` and wait for the dashboard to show a healthy connector. Keep the token out of Git, logs, and chat. If it is exposed, [rotate the token and disconnect existing connections](https://developers.cloudflare.com/tunnel/reference/tunnel-tokens/#rotate-a-token) before registering the replacement. Running a plain Docker connector would put `127.0.0.1` in the connector's own network namespace; this guide uses the host service instead.
-3. In the tunnel's **Routes -> Add route -> Published application**, select your Cloudflare-managed domain, choose a subdomain (for example `api`), and leave **Path** blank. Set the service type to **HTTP** and the URL to `127.0.0.1:8781`. The public address remains **HTTPS**; only the final hop to loopback Nginx is HTTP.
+3. In the tunnel's **Routes -> Add route -> Published application**, select your Cloudflare-managed domain, choose the `cache` subdomain, and leave **Path** blank. Set the service type to **HTTP** and the URL to `127.0.0.1:8781`. The public address remains **HTTPS**; only the final hop to loopback Nginx is HTTP.
 
 Test Nginx and the **public API hostname** directly before testing Vercel. Substitute a public example you actually deployed, or omit `--example` to check status only:
 
 ```bash
-API_BASE=https://epigenome-lens.hyeincho.com
-FRONTEND_ORIGIN=https://epigenome-lens-web.vercel.app
+API_BASE=https://cache.epigenome-lens.cc
+FRONTEND_ORIGIN=https://epigenome-lens.cc
 EXAMPLE_RSID=rs75527207
 
 python3 deploy/smoke_api.py http://127.0.0.1:8781 "$API_BASE" \
@@ -149,7 +151,7 @@ The production [external rewrite](https://vercel.com/docs/routing/rewrites#rewri
   "rewrites": [
     {
       "source": "/api/:path*",
-      "destination": "https://epigenome-lens.hyeincho.com/api/:path*"
+      "destination": "https://cache.epigenome-lens.cc/api/:path*"
     }
   ]
 }
@@ -180,7 +182,7 @@ Open a deployed example in the browser to confirm the graph renders. If the Verc
 2. Adjust only the matching rule or product, if supported. Scope any exception to the public API hostname and the three paths exposed by Nginx. For this deployment the scope is:
 
    ```text
-   (http.host eq "epigenome-lens.hyeincho.com" and
+   (http.host eq "cache.epigenome-lens.cc" and
     http.request.uri.path in {"/api/status" "/api/suggest" "/api/query"})
    ```
 
