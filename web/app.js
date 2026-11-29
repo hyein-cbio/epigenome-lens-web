@@ -299,8 +299,14 @@ function mockByok() {
 }
 
 function acceptsByokKey(key) {
-  return typeof key === 'string' && /^[!-~]{1,512}$/.test(key)
-    && (!mockByok() || /^synthetic-byok-[A-Za-z0-9_-]{8,80}$/.test(key));
+  if (typeof key !== 'string') return false;
+  if (mockByok()) return /^synthetic-byok-[A-Za-z0-9_-]{8,80}$/.test(key);
+  if (serverStatus?.live_profile === 'ag2_k562') return /^[A-Za-z0-9_-]{16,512}$/.test(key) && !key.startsWith('synthetic-byok-');
+  return /^[!-~]{1,512}$/.test(key);
+}
+
+function manualByok() {
+  return mockByok() || serverStatus?.live_manual_only === true;
 }
 
 function syncByokUi() {
@@ -312,7 +318,7 @@ function syncByokUi() {
   const apiPill = byId('api-status-pill');
   settings.toggleAttribute('data-key-set', keySet);
   settings.querySelector('summary').setAttribute('aria-label', `AlphaGenome API key settings: ${keySet ? 'key set' : 'no key set'}`);
-  autoLive.disabled = mock || !ready || !keySet;
+  autoLive.disabled = manualByok() || !ready || !keySet;
   if (autoLive.disabled) autoLive.checked = false;
   apiPill.className = `api-pill ${ready ? 'live' : 'offline'}`;
   apiPill.textContent = ready ? (mock ? 'Mock BYOK · Manual' : 'Cache + BYOK Live') : serverStatus ? 'Cache Only' : 'BYOK Unavailable';
@@ -876,7 +882,11 @@ function showError(message, locusInfo, errPayload) {
 
 function showCacheMissCard(res) {
   const v = res.variant;
-  const plan = res.expected_plan || {
+  const ag2Only = serverStatus?.live_profile === 'ag2_k562';
+  const plan = ag2Only ? {
+    expected_prediction_rpcs: 2, breakdown: ['AG2 REF', 'AG2 ALT'],
+    ag1_reason: 'AG1 and frozen MLP scores are not run for this live query.',
+  } : res.expected_plan || {
     expected_prediction_rpcs: 4,
     breakdown: ['AG2 REF', 'AG2 ALT', 'AG1 REF', 'AG1 ALT'],
     ag1_reason: 'AG2 is displayed as the primary result. AG1 is requested alongside AG2 solely to cross-check concordance; AG1 results appear in the UI only when a threshold or ≥1% observed track discrepancy occurs.',
@@ -897,11 +907,17 @@ function showCacheMissCard(res) {
   );
   head.append(titleWrap);
   card.append(head);
+  if (!byokReady() || res.live_available === false) {
+    card.append(el('p', 'No cached result. Live BYOK is unavailable for this query.', 'hint'));
+    if (res.locus) card.append(sequenceRibbon(res.locus, v.alt));
+    return showFeedback(card);
+  }
 
   const planBox = el('div', undefined, 'rpc-plan-box');
   const planHeader = el('div', undefined, 'rpc-plan-head');
   planHeader.append(
-    el('span', `Expected Live API Calls (${condName}): ${plan.expected_prediction_rpcs} API calls total`, 'sub-label'),
+    el('span', ag2Only ? 'Up to 2 AG2 calls (REF and ALT)'
+      : `Expected Live API Calls (${condName}): ${plan.expected_prediction_rpcs} API calls total`, 'sub-label'),
     el('span', 'Key and query results are handled separately', 'hint'),
   );
   const pills = el('div', undefined, 'rpc-plan-pills');
@@ -912,7 +928,8 @@ function showCacheMissCard(res) {
   planBox.append(
     planHeader,
     pills,
-    el('p', 'Each model generation evaluates REF and ALT separately (2 calls for AG2 + 2 calls for AG1 = 4 expected API calls).', 'hint'),
+    el('p', ag2Only ? 'The server reuses approved cached outputs when available and does not store new results.'
+      : 'Each model generation evaluates REF and ALT separately (2 calls for AG2 + 2 calls for AG1 = 4 expected API calls).', 'hint'),
     el('p', plan.ag1_reason, 'hint'),
   );
   if (plan.mlp_note) {
@@ -929,7 +946,8 @@ function showCacheMissCard(res) {
   const runBtn = el('button', undefined, 'primary-btn');
   runBtn.type = 'button';
   runBtn.id = 'confirm-live-query-btn';
-  runBtn.dataset.runLabel = mockByok() ? 'Run Mock BYOK Query' : `Run Live AlphaGenome Query (${condName} · ${plan.expected_prediction_rpcs} API calls)`;
+  runBtn.dataset.runLabel = mockByok() ? 'Run Mock BYOK Query'
+    : ag2Only ? 'Run AG2 BYOK Query' : `Run Live AlphaGenome Query (${condName} · ${plan.expected_prediction_rpcs} API calls)`;
   runBtn.dataset.liveAllowed = String(res.live_available !== false);
   runBtn.addEventListener('click', () => {
     runVariantQuery({ chrom: v.chrom, pos: v.pos, ref: v.ref, alt: v.alt, condition: cond, allowLive: true });
@@ -1189,7 +1207,7 @@ function handleQueryResponse(res, { requestedTrackId = null, requestedPage = 1, 
   }
   byId('workspace').hidden = true;
   if (res.status === 'cache_miss') {
-    if (autoRun && !fromHistory && res.live_available !== false && byokReady() && !mockByok() && tabApiKey && byId('auto-live').checked) {
+    if (autoRun && !fromHistory && res.live_available !== false && byokReady() && !manualByok() && tabApiKey && byId('auto-live').checked) {
       const { chrom, pos, ref, alt, condition } = res.variant;
       return runVariantQuery({ chrom, pos, ref, alt, condition: condition || res.condition?.curie, allowLive: true, requestedTrackId });
     }
@@ -1624,6 +1642,10 @@ function renderWorkspace(payload, { requestedTrackId = null } = {}) {
   let cacheLabel = 'From Cache; No API calls';
   if (payload.byok_mock === true) {
     cacheLabel = 'Mock BYOK · No upstream calls · Not cached';
+  } else if (cache.tier === 'byok_live') {
+    cacheLabel = 'Live AG2 BYOK · Result not stored';
+  } else if (cache.tier === 'byok_memo') {
+    cacheLabel = 'From existing AG2 memo · No API calls';
   } else if (cache.tier === 'live_cached') {
     cacheLabel = `Live Query (${cache.elapsed_seconds}s) · ${formatRpcSummary(cache.rpc)} · Cached`;
   }
@@ -1639,7 +1661,7 @@ function renderWorkspace(payload, { requestedTrackId = null } = {}) {
     });
     badges.append(discBtn);
   } else if (cc.ag1_supported === false) {
-    const naBadge = el('span', 'AG1 Cross-Check: No shared tracks', 'badge');
+    const naBadge = el('span', cc.ag1_checked === false ? 'AG1 Cross-Check: Not run' : 'AG1 Cross-Check: No shared tracks', 'badge');
     naBadge.title = cc.summary;
     badges.append(naBadge);
   } else {
@@ -2270,7 +2292,7 @@ function renderProvenance(payload) {
     ['API / SDK', `${p.api_version} · SDK ${p.sdk_version}`],
     ['Checkpoint', p.model_version],
     ['Condition', `${condCurie} (${condLabel})`],
-    ['MLP Policy', payload.ag2.scores ? p.track_policy : `Omitted (frozen MLP is K562-only)`],
+    ['MLP Policy', payload.ag2.scores ? p.track_policy : (payload.cache.tier.startsWith('byok_') ? 'Not run for BYOK' : 'Omitted (frozen MLP is K562-only)')],
     ['This Request', `${payload.cache.tier} · ${formatRpcSummary(payload.cache.rpc)}`],
   ];
   if (payload.cache.origin_rpc && payload.cache.tier === 'server_cache') {

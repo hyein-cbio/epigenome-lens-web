@@ -62,10 +62,11 @@ class MockByokBackendTest(unittest.TestCase):
 
         self.base = self.start_server(provider)
 
-    def start_server(self, provider=None):
+    def start_server(self, provider=None, *, live_provider=None):
         from epigenome_lens.query_server import make_handler, make_http_server
 
-        server = self.enterContext(make_http_server("127.0.0.1", 0, make_handler(self.engine, byok_mock=provider)))
+        handler = make_handler(self.engine, byok_mock=provider, live_provider=live_provider)
+        server = self.enterContext(make_http_server("127.0.0.1", 0, handler))
         thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         thread.start()
         self.addCleanup(thread.join, 5)
@@ -145,6 +146,32 @@ class MockByokBackendTest(unittest.TestCase):
         self.assertEqual(self.provider_positions, [9201])
         self.assertEqual(self.completed, 1)
         self.assertEqual({p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()}, before)
+
+    def test_live_handler_uses_verified_preflight_and_existing_cache(self):
+        key = "local-fixture-not-a-provider-key"
+        calls = []
+
+        def fake_provider(preflight, supplied_key):
+            self.assertEqual(supplied_key, key)
+            self.assertEqual(preflight["locus"]["ref"], preflight["variant"]["ref"])
+            calls.append(preflight["variant"]["pos"])
+            return {"status": "ok", "variant": preflight["variant"], "cache": {"tier": "byok_live"}}
+
+        base = self.start_server(live_provider=fake_provider)
+        status = assert_json(self, request(base, "GET", "/api/status"))
+        self.assertEqual(status["live_profile"], "ag2_k562")
+        self.assertIs(status["live_manual_only"], True)
+        self.assertNotIn("byok_mock", status)
+        cache_hit = assert_json(self, self.post(base=base, body={**MISS, "pos": 8001, "allow_live": True}))
+        self.assertEqual(cache_hit["cache"]["tier"], "cohort_cache")
+        unsupported = {**MISS, "condition": "HepG2", "allow_live": True}
+        self.assert_clean_response(self.post(base=base, body=unsupported, key=key), key, expected=400)
+        self.assert_clean_response(self.post(base=base, key=KEY), KEY, expected=401)
+        self.assertEqual(calls, [])
+        result = self.assert_clean_response(self.post(base=base, key=key), key, expected=200)
+        self.assertEqual(result["cache"]["tier"], "byok_live")
+        self.assertEqual(calls, [9201])
+        self.assertFalse(self.fixtures["cache_dir"].exists())
 
     def test_mock_failure_timeout_and_echo_are_sanitized(self):
         for index, (key, status) in enumerate(((REJECTED_KEY, 401), (ERROR_KEY, 502), (ECHO_KEY, 502), (TIMEOUT_KEY, 504)), 1):

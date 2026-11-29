@@ -125,6 +125,18 @@ test('mock BYOK requires manual action and only sends a synthetic key', async ()
   assert.equal(h.requests[1].options.body.includes(mockKey), false);
 });
 
+test('the AG2 BYOK profile is manual-only and refuses the mock key format', async () => {
+  const h = harness({ reply: () => cacheMiss });
+  h.run('serverStatus = { live_mode: "byok", live_available: true, live_manual_only: true, live_profile: "ag2_k562" }');
+  h.run('tabApiKey = "synthetic-byok-frontend-fixture"');
+  await assert.rejects(h.run(`apiPost('/api/query', ${JSON.stringify(liveBody)}, { apiKey: tabApiKey })`));
+  assert.equal(h.requests.length, 0);
+  h.run('tabApiKey = "local-fixture-not-a-provider-key"; byId("auto-live").checked = true;');
+  await h.run(`runTextQuery('rs1')`);
+  assert.equal(h.requests.length, 1);
+  assert.equal(h.requests[0].options.headers['X-AlphaGenome-Key'], undefined);
+});
+
 test('history and explicitly cache-only variants never auto-run', async () => {
   const h = harness({ reply: () => cacheMiss });
   h.enable();

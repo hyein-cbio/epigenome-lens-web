@@ -1,6 +1,6 @@
 # AlphaGenome BYOK integration contract
 
-The frontend supports BYOK, but the current cache-only VPS setup does **not** support user API keys. Its [Nginx configuration](nginx-loopback.conf) strips the `X-AlphaGenome-Key` header before forwarding requests to Python. Keep it in cache-only mode until the backend and proxy chain satisfy and pass the checks below. The Python backend has no live prediction path.
+The frontend supports BYOK, but the current cache-only VPS setup does **not** support user API keys. Its [Nginx configuration](nginx-loopback.conf) strips the `X-AlphaGenome-Key` header before forwarding requests to Python. Keep it in cache-only mode until the backend and proxy chain satisfy and pass the checks below. The optional Python runner is not enabled by the production command or image.
 
 ## API
 
@@ -16,6 +16,14 @@ The frontend supports BYOK, but the current cache-only VPS setup does **not** su
 2. Verify that Vercel, Cloudflare, the tunnel, Nginx, and the app pass the header to the intended backend without logging, capturing, or persisting it. Disable header capture in observability and error reporting. Use `Cache-Control: no-store` on API responses and bypass shared proxy caching for key-bearing requests.
 3. Using a synthetic sentinel and mocked upstream, check cache hit, missing-key refusal, successful live query, rejected key, upstream failure, timeout/cancellation, and redirects. Verify that the sentinel is absent from logs, traces, job state, and persisted files. Confirm the public cache-only paths never receive it.
 4. Review storage and publication rules for **results separately from key handling**. Only after verifying the no-retention policy in the deployed code and infrastructure should the status endpoint advertise BYOK and the UI's conditional no-storage notice apply.
+
+## Restricted staging runner
+
+The optional runner adapts the archived `epigenomic_pair.allele_sequences` and `safe_alphagenome.ConservativeClient` protocol. It supports only manual, reference-validated human GRCh38 K562 SNVs and the observed AG2 histone/ATAC tracks. It does not run AG1 or the frozen MLP. It never reads a server key file, queues work, or writes new results or memo records. A request-owned TLS channel shares a 20-second RPC deadline across the missing REF/ALT calls, with no retries and at most two concurrent live requests. The archived stop file `data/runtime/alphagenome-v2.STOP` is checked before each outbound call.
+
+- Existing `result.v3.json` and cohort hits are read first without a key. Optionally, `--byok-read-memo PATH` reads a pre-existing, operator-approved AG2 memo (`PATH/ag2/`), checking the archived sequence/interval/model identity and checksums. Mount it read-only and only supply artifacts you are authorized to expose to staging users. A verified memo hit skips that allele's RPC. Missing entries are never created; corrupt entries fail closed.
+- Build a **separate** image with `docker build --build-arg INSTALL_BYOK_SDK=1 -t epigenome-lens-api:byok-staging .`. Run the normal module with `--enable-byok`, a separate loopback port, and the usual read-only FASTA/index and cache mounts. There is no key at startup. Never add this flag to the production command. Do not publish this service without independent access control. Server `Origin` checks are not authentication.
+- Before exposing even a restricted HTTPS staging route to real keys, verify header handling and cache bypass at each proxy, end-to-end timeout and client disconnect behavior, and provider terms. A bounded RPC is not proof that disconnects propagate immediately through an external rewrite. For the current public frontend, keep key forwarding and live capability flags disabled.
 
 ## Local mock checkpoint (not an enable switch)
 

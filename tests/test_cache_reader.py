@@ -1,0 +1,55 @@
+"""Offline regressions for v3 JSON hits and GRCh38 miss previews (no VPS data)."""
+
+from importlib.util import find_spec
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+@unittest.skipUnless(find_spec("numpy"), "NumPy is required for backend tests")
+class CacheReaderTests(unittest.TestCase):
+    def setUp(self):
+        from epigenome_lens.query import QueryEngine
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        fasta = root / "ref.fa"
+        fasta.write_bytes(b">chr1\n" + b"ACGTACGTACGT\n" * 3)
+        (root / "ref.fa.fai").write_text("chr1\t36\t6\t12\t13\n")
+        self.cache_dir = root / "cache"
+        self.engine = QueryEngine(cohort_path=root / "absent.tsv", scores_path=root / "scores.tsv",
+                                  cache_dir=self.cache_dir, fasta_path=fasta)
+
+    def test_preview_uses_indexed_reference_without_writes(self):
+        locus = self.engine.suggest("chr1:13")["locus"]
+        self.assertEqual((locus["left_flank"], locus["ref"], locus["right_flank"]),
+                         ("GTACGTACGT", "A", "CGTACGTACG"))
+        self.assertEqual(self.engine.query_variant(query="chr1:13 C>T")["status"], "ref_mismatch")
+        miss = self.engine.query_variant(query="chr1:13 A>T")
+        self.assertEqual(miss["status"], "cache_miss")
+        self.assertIs(miss["live_available"], False)
+        self.assertEqual(miss["api_calls"], 0)
+        self.assertFalse(self.cache_dir.exists())
+
+    def test_cache_hit_is_condition_scoped_version_checked_and_read_only(self):
+        key = "EFO_0001187__chr1_13_A_T"
+        path = self.cache_dir / "variants" / key / "result.v3.json"
+        path.parent.mkdir(parents=True)
+        payload = {"status": "ok", "variant": {"key": key, "chrom": "chr1", "pos": 13,
+                   "ref": "A", "alt": "T", "condition": "EFO:0001187"},
+                   "cross_check": {"has_discrepancy": False},
+                   "cache": {"cache_schema_version": 3, "rpc": {"attempts": 4}}}
+        original = json.dumps(payload)
+        path.write_text(original)
+        hit = self.engine.query_variant(query="chr1:13 A>T", condition="HepG2")
+        self.assertEqual(hit["cache"]["tier"], "server_cache")
+        self.assertEqual(hit["cache"]["rpc"]["attempts"], 0)
+        self.assertEqual(hit["cache"]["origin_rpc"]["attempts"], 4)
+        self.assertEqual(path.read_text(), original)
+        self.assertEqual(self.engine.status_summary()["server_cached_count"], 1)
+        self.assertEqual(self.engine.query_variant(query="chr1:13 A>T")["status"], "cache_miss")
+        payload["cache"]["cache_schema_version"] = 2
+        path.write_text(json.dumps(payload))
+        self.assertEqual(self.engine.query_variant(query="chr1:13 A>T", condition="HepG2")["status"], "cache_miss")
+        self.assertEqual(self.engine.status_summary()["server_cached_count"], 0)

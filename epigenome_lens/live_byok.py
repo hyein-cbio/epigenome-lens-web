@@ -1,0 +1,221 @@
+"""Optional, synchronous AG2 BYOK for preflight-validated human GRCh38 SNVs."""
+
+import hashlib
+from importlib.metadata import version
+import json
+from pathlib import Path
+from threading import BoundedSemaphore
+import time
+from types import SimpleNamespace
+
+import numpy as np
+
+from .artifacts import K562, verify_files
+from .cohort import CHROM_LENGTHS, THRESHOLDS
+from .reference import read_sequence
+from .tracks import BIN_BP, CORE_MARKS, _extract_tracks, summarize_perturbations
+
+PROFILE = "ag2_k562"
+SDK_VERSION = "2.0.0"
+MODEL_VERSION = "ALL_FOLDS"
+CONTEXT_BP = 16_384
+RPC_TIMEOUT_SECONDS = 20
+MAX_RESPONSE_BYTES = 32 * 1024 * 1024
+PROVIDER_ADDRESS = "dns:///gdmscience.googleapis.com:443"
+OUTPUTS = ("CHIP_HISTONE", "ATAC")
+STOP_FILE = Path(__file__).resolve().parents[1] / "data/runtime/alphagenome-v2.STOP"
+
+
+class ByokKeyRejected(Exception):
+    """The provider rejected the request credential."""
+
+
+class ByokBusy(Exception):
+    """No local slot is available or the upstream quota is exhausted."""
+
+
+def supports_variant(variant: dict) -> bool:
+    return (variant["condition"] == K562
+            and ((variant["pos"] - 1) // BIN_BP + 1) * BIN_BP <= CHROM_LENGTHS[variant["chrom"]])
+
+
+def _window(variant: dict) -> tuple[int, int]:
+    start = min(max(0, variant["pos"] - 1 - CONTEXT_BP // 2), CHROM_LENGTHS[variant["chrom"]] - CONTEXT_BP)
+    return start, start + CONTEXT_BP
+
+
+def _alleles(fasta_path: Path, variant: dict, bounds: tuple[int, int]) -> tuple[str, str]:
+    # Adapted from the archived epigenomic_pair.allele_sequences; do not send
+    # custom sequence input or produce a disk artifact on an HTTP request.
+    reference = read_sequence(fasta_path, variant["chrom"], *bounds)
+    reference = "".join(base if base in "ACGT" else "N" for base in reference)
+    offset = variant["pos"] - 1 - bounds[0]
+    if len(reference) != CONTEXT_BP or reference[offset] != variant["ref"]:
+        raise ValueError("Live REF does not match the reference")
+    return reference, reference[:offset] + variant["alt"] + reference[offset + 1:]
+
+
+def _memo_identity(sequence, interval):
+    # Match archived ConservativeClient.predict_sequence's AG2 identity exactly.
+    return {"sequence_sha256": hashlib.sha256(sequence.encode()).hexdigest(),
+            "interval": {"chromosome": interval.chromosome, "start": interval.start, "end": interval.end},
+            "outputs": list(OUTPUTS), "model_version": MODEL_VERSION, "sdk": SDK_VERSION,
+            "organism": "HOMO_SAPIENS", "api_version": "v2", "condition": K562, "assembly": "hg38"}
+
+
+def _read_memo(memo_root, identity, interval, read_tsv):
+    """Read-only adaptation of archived ConservativeClient._load."""
+    key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+    directory = memo_root / "ag2" / key
+    if directory.is_symlink():
+        raise ValueError("refusing a memo symlink")
+    if not directory.exists():
+        return None
+    summary = json.loads((directory / "response.json").read_text(encoding="utf-8"))
+    if summary["identity"] != identity:
+        raise ValueError("RPC memo identity mismatch")
+    verify_files(directory, summary)
+    tracks = {}
+    for name in ("chip_histone", "atac"):
+        values_name, metadata_name = f"{name}.npy", f"{name}.tsv"
+        if not {values_name, metadata_name} <= summary["files"].keys():
+            raise ValueError("unverified RPC memo payload")
+        spec = summary["tracks"][name]
+        if spec["interval"] != identity["interval"]:
+            raise ValueError("RPC memo interval mismatch")
+        tracks[name] = SimpleNamespace(values=np.load(directory / values_name, allow_pickle=False),
+                                       metadata=read_tsv(directory / metadata_name, sep="\t"),
+                                       resolution=spec["resolution"], interval=interval)
+    return tracks
+
+
+def _channels(ref, alt, kind: str, interval: tuple[str, int, int]):
+    expected_resolution = 128 if kind == "histone" else 1
+    if ref.resolution != expected_resolution or alt.resolution != expected_resolution:
+        raise ValueError("unexpected AG2 resolution")
+    for track in (ref, alt):
+        context = track.interval
+        if (context.chromosome, context.start, context.end) != interval:
+            raise ValueError("AG2 interval mismatch")
+    left, right = ref.metadata.to_dict(orient="records"), alt.metadata.to_dict(orient="records")
+    fields = ("name", "biosample_curie", "imputation_mode", "histone_mark", "endedness", "strand", "Assay title")
+    if [tuple(row.get(k) for k in fields) for row in left] != [tuple(row.get(k) for k in fields) for row in right]:
+        raise ValueError("AG2 REF/ALT channel mismatch")
+    indexes = [i for i, row in enumerate(left)
+               if row.get("biosample_curie") == K562 and row.get("imputation_mode") == "observed"
+               and (kind == "atac" or row.get("histone_mark") in CORE_MARKS[:-1])]
+    if not indexes:
+        raise ValueError("missing observed K562 tracks")
+    arrays = []
+    for track in (ref, alt):
+        values = np.asarray(track.values, dtype=np.float32)
+        if values.shape != (CONTEXT_BP // expected_resolution, len(left)):
+            raise ValueError("unexpected AG2 track shape")
+        selected = values[:, indexes]
+        if not np.isfinite(selected).all() or (selected < 0).any():
+            raise ValueError("invalid AG2 track values")
+        arrays.append(selected)
+    rows = [{k: v for k in fields if isinstance((v := left[i].get(k)), str)} for i in indexes]
+    return arrays[0], arrays[1], rows, expected_resolution
+
+
+def _live_payload(preflight: dict, pairs: dict, bounds: tuple[int, int], api_calls: int = 2) -> dict:
+    variant = preflight["variant"]
+    start, end = bounds
+    metadata, specs = {}, {}
+    arrays = {"ref": {}, "alt": {}}
+    for kind in ("histone", "atac"):
+        ref, alt, metadata[kind], resolution = _channels(*pairs[kind], kind, (variant["chrom"], start, end))
+        arrays["ref"][kind], arrays["alt"][kind] = ref, alt
+        specs[kind] = {"resolution": resolution}
+    manifest = {
+        "schema": 2, "api_version": "v2", "condition": K562, "track_policy": "observed",
+        "sdk_version": SDK_VERSION, "model_version": MODEL_VERSION,
+        "context": {"chrom": variant["chrom"], "start": start, "end": end}, "alleles": {"ref": specs},
+    }
+    tracks = _extract_tracks(manifest, arrays, metadata, variant["pos"])
+    return {
+        "status": "ok", "variant": variant, "condition": {**preflight["condition"], "mlp_applicable": False},
+        "sequence_context": preflight["locus"], "thresholds": THRESHOLDS,
+        "cache": {"tier": "byok_live" if api_calls else "byok_memo", "cache_hit": api_calls == 0, "api_calls": api_calls,
+                  "rpc": {"attempts": api_calls, "succeeded": api_calls, "failed": 0, "retries": 0, "cache_hits": 2 - api_calls}},
+        "ag2": {"scores": None, "tracks_bundle": tracks, "top_perturbed": summarize_perturbations(tracks)},
+        "ag1": None, "cross_check": {"ag1_checked": False, "ag1_supported": False, "has_discrepancy": False,
+                                    "summary": "AG1 is not run for live BYOK queries."},
+    }
+
+
+def make_live_provider(fasta_path: Path, *, memo_root: Path | None = None):
+    """Load the pinned optional SDK. No channel or credential exists at startup."""
+    if version("alphagenome") != SDK_VERSION:
+        raise RuntimeError(f"BYOK requires alphagenome=={SDK_VERSION}")
+    import grpc
+    import pandas as pd
+    from alphagenome.data import genome
+    from alphagenome.models.v2 import dna_client, model_condition, track_data_utils
+    from alphagenome.protos.v2 import dna_model_service_pb2, dna_model_service_pb2_grpc
+
+    output_types = (dna_client.OutputType.CHIP_HISTONE, dna_client.OutputType.ATAC)
+    slots = BoundedSemaphore(2)
+    condition = model_condition.from_curies([K562]).to_proto()
+
+    def predict(preflight: dict, key: str) -> dict:
+        variant = preflight["variant"]
+        if not supports_variant(variant):
+            raise ValueError("unsupported live variant")
+        if not slots.acquire(blocking=False):
+            raise ByokBusy()
+        try:
+            bounds = _window(variant)
+            interval = genome.Interval(variant["chrom"], *bounds)
+            alleles = _alleles(fasta_path, variant, bounds)
+            results = [_read_memo(memo_root, _memo_identity(seq, interval), interval, pd.read_csv)
+                       if memo_root is not None else None for seq in alleles]
+            misses = sum(result is None for result in results)
+            if misses:
+                # Reuse the archived two-call protocol, but use a request-owned
+                # channel and a shared RPC deadline. No shared key, retry or memo write.
+                deadline = time.monotonic() + RPC_TIMEOUT_SECONDS
+                with grpc.secure_channel(PROVIDER_ADDRESS, grpc.ssl_channel_credentials(), options=(
+                    ("grpc.enable_retries", 0), ("grpc.max_receive_message_length", MAX_RESPONSE_BYTES),
+                )) as channel:
+                    stub = dna_model_service_pb2_grpc.DnaModelServiceV2Stub(channel)
+                    for i, sequence in enumerate(alleles):
+                        if results[i] is not None:
+                            continue
+                        if STOP_FILE.exists():
+                            raise ByokBusy()
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise TimeoutError()
+                        request = dna_model_service_pb2.PredictSequenceRequest(
+                            sequence=sequence, organism=dna_client.Organism.HOMO_SAPIENS.to_proto(),
+                            requested_outputs=[o.to_proto() for o in output_types], model_version=MODEL_VERSION,
+                            condition=condition,
+                        )
+                        try:
+                            response = stub.PredictSequence(request, timeout=remaining, metadata=(("x-goog-api-key", key),))
+                        except grpc.RpcError as exc:
+                            code = exc.code()
+                            if code in (grpc.StatusCode.UNAUTHENTICATED, grpc.StatusCode.PERMISSION_DENIED):
+                                raise ByokKeyRejected() from None
+                            if code == grpc.StatusCode.DEADLINE_EXCEEDED:
+                                raise TimeoutError() from None
+                            if code == grpc.StatusCode.RESOURCE_EXHAUSTED:
+                                raise ByokBusy() from None
+                            raise RuntimeError("AG2 request failed") from None
+                        output = {}
+                        for name, output_type in zip(("chip_histone", "atac"), output_types):
+                            matches = [o.track_data for o in response.outputs
+                                       if o.output_type == output_type.to_proto() and o.HasField("track_data")]
+                            if len(matches) != 1:
+                                raise ValueError("expected one AG2 result for each requested output")
+                            output[name] = track_data_utils.from_protos(matches[0], interval=interval)
+                        results[i] = output
+            pairs = {kind: tuple(result[name] for result in results)
+                     for kind, name in (("histone", "chip_histone"), ("atac", "atac"))}
+            return _live_payload(preflight, pairs, bounds, misses)
+        finally:
+            slots.release()
+
+    return predict
