@@ -53,6 +53,30 @@ test('status is keyless and cannot be enabled by the Mock or cached origin', asy
   }
 });
 
+test('authorized preflight is keyless and can confirm the disarmed origin without enabling live', async () => {
+  const env = {...ENV, BYOK_LIVE_ENABLED: ''};
+  let calls = 0;
+  const handler = makeHandler('status', env, async (url, options) => {
+    calls++;
+    assert.equal(url, 'https://api.epigenome-lens.cc/api/byok/status');
+    assert.equal(options.method, 'GET');
+    assert.equal(options.body, undefined);
+    assert.equal(options.headers['X-AlphaGenome-Key'], undefined);
+    assert.equal(options.headers['X-Lens-Canary-Access'], undefined);
+    return reply({...READY, live_available: false, live_mode: 'off'});
+  });
+  const url = PUBLIC+'/api/byok/status?preflight=1';
+  assert.equal((await handler(new Request(url))).status, 403);
+  assert.equal((await handler(new Request(url,{headers:{'X-Lens-Canary-Access':CANARY_CODE, 'X-AlphaGenome-Key':KEY}}))).status, 400);
+  assert.equal(calls, 0);
+  const r = await handler(new Request(url,{headers:{'X-Lens-Canary-Access':CANARY_CODE}}));
+  assert.deepEqual(await r.json(), {preflight_ok:true, live_available:false, live_profile:'ag2_k562'});
+  assert.equal(calls, 1);
+  const hidden = await handler(new Request(PUBLIC+'/api/byok/status'));
+  assert.deepEqual(await hidden.json(),{live_available:false});
+  assert.equal(calls, 1);
+});
+
 test('live request signs a nonce, body, network group and key; no user headers or retries', async () => {
   const sha = value => createHash('sha256').update(value).digest('hex');
   let requests = 0;

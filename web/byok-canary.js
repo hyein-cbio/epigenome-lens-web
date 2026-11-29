@@ -22,10 +22,14 @@ async function request(operation, access, key) {
       condition: 'EFO:0002067', allow_live: true, async_mode: false }),
   };
   if (key) Object.assign(headers, { 'Content-Type': 'application/json', 'X-AlphaGenome-Key': key });
-  const r = await fetch(operation === 'ready' ? '/api/byok/status' : '/api/byok/live', { ...payload, headers,
+  const r = await fetch(operation === 'ready' ? '/api/byok/status?preflight=1' : '/api/byok/live', { ...payload, headers,
     redirect: 'error', cache: 'no-store', signal: AbortSignal.any([lifecycle.signal, AbortSignal.timeout(29000)]) });
   const data = await r.json().catch(() => null);
-  if (!r.ok) throw Error('HTTP ' + r.status);
+  if (!r.ok) {
+    const diagnostics = new Set(['configuration','canary_access','service_auth','origin_signature',
+      'cloudflare_challenge','origin_unavailable','cache_policy','deadline']);
+    throw Error('HTTP ' + r.status + (diagnostics.has(data?.reason) ? ' — ' + data.reason : ''));
+  }
   if (!r.headers.get('Cache-Control')?.includes('no-store')) throw Error('Response lacked no-store');
   return data;
 }
@@ -41,7 +45,11 @@ ready.addEventListener('submit', async (event) => {
   output.textContent = 'Checking readiness without sending an AlphaGenome key…';
   try {
     const status = await request('ready', candidate);
-    if (status?.live_available !== true || status.live_profile !== 'ag2_k562') throw Error('Canary is closed or already used');
+    if (status?.preflight_ok !== true || status.live_profile !== 'ag2_k562') throw Error('Protected origin was not verified');
+    if (status.live_available !== true) {
+      output.textContent = 'PASS — production Service Auth and signed origin verified; canary is closed. No AlphaGenome key sent.';
+      return;
+    }
     code = candidate;
     ready.hidden = true;
     run.hidden = false;
