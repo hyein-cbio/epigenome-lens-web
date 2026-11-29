@@ -30,7 +30,7 @@ Set only on Production (not Preview), use Secret, copy the 64 lowercase hex char
 
 ## Approve built-in live cell lines
 
-The public worker recognizes the same nine presets as the browser: K562, HepG2, GM12878, H1-hESC, A549, HeLa-S3, IMR-90, MCF-7, and HCT116. `Custom…` is not an additional live preset. The default worker remains K562-only. Before expanding it, confirm actual AG2 support and observed core histone/ATAC coverage with the provider. Run the read-only metadata check in a trusted interactive terminal using your own key; it sends no sequences or predictions and prints only per-preset counts. Do not send the key or copy it into the command line or logs.
+The public worker recognizes the same nine presets as the browser: K562, HepG2, GM12878, H1-hESC, A549, HeLa-S3, IMR-90, MCF-7, and HCT116. The browser does not offer arbitrary conditions. The default worker remains K562-only. Before expanding it, confirm actual AG2 support and observed core histone/ATAC coverage with the provider. Run the read-only metadata check in a trusted interactive terminal using your own key; it sends no sequences or predictions and prints only per-preset counts. Do not send the key or copy it into the command line or logs.
 
 ```bash
 state="$HOME/.local/state/epigenome-lens/byok"

@@ -70,8 +70,12 @@ test('production gateway carries the key only on the separate live path', async 
 test('only advertised dropdown presets are offered in the expanded profile', () => {
   const h = harness();
   const html = readFileSync(join(__dirname, '../web/index.html'), 'utf8');
-  const ids = [...html.matchAll(/<option value="(EFO:[0-9]+)"/g)].map(match => match[1]);
+  const menu = html.match(/<select id="condition-select"[^>]*>([\s\S]*?)<\/select>/)[1];
+  const ids = [...menu.matchAll(/<option value="([^"]+)"/g)].map(match => match[1]);
   assert.equal(ids.length, 9);
+  assert.equal(new Set(ids).size, 9);
+  assert.ok(ids.every(id => /^EFO:[0-9]{7}$/.test(id)));
+  assert.doesNotMatch(html, /custom-condition-input/);
   h.run(`serverStatus = { live_mode: 'byok', live_available: true, live_via_gateway: true,
     live_manual_only: true, live_profile: 'ag2_reference', live_conditions: ${JSON.stringify(ids)} };`);
   for (const condition of ids) {
@@ -83,6 +87,18 @@ test('only advertised dropdown presets are offered in the expanded profile', () 
   h.run(`serverStatus.live_conditions = ['EFO:0002067'];`);
   const unapproved = {...liveCacheMiss, variant: {...liveQueryVariant, condition: 'EFO:0001187'}};
   assert.equal(h.run(`canOfferLive(${JSON.stringify(unapproved)})`), false);
+});
+
+test('obsolete custom links do not silently query a different cell line', () => {
+  const h = harness();
+  h.context.URLSearchParams = URLSearchParams;
+  h.run(`runTextQuery = (text, { condition, allowLive }) => record('lookup', text, condition, allowLive);`);
+  h.run(`location.search = '?q=CFTR&condition=UBERON%3A0002107'; loadFromUrl();`);
+  assert.match(h.notices.at(-1)[1], /condition that is no longer selectable/);
+  assert.equal(h.requests.length, 0);
+  h.run(`location.search = '?q=CFTR&condition=EFO%3A0001187'; loadFromUrl();`);
+  assert.deepEqual(h.notices.at(-1), ['lookup', 'CFTR', 'EFO:0001187', false]);
+  assert.equal(h.run('getSelectedCondition()'), 'EFO:0001187');
 });
 
 function themeHarness() {

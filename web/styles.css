@@ -495,15 +495,6 @@ html[data-theme-mode="system"] .theme-trigger .icon-system { display: block; }
   border-color: var(--ag2);
   box-shadow: 0 0 0 3px var(--ag2-soft);
 }
-.condition-custom-input {
-  height: 44px !important;
-  width: 156px !important;
-  border-radius: var(--radius-md) !important;
-  font-family: var(--font-mono);
-  font-size: 0.8rem;
-  flex-shrink: 0;
-}
-
 .query-subrow {
   display: flex;
   flex-wrap: wrap;

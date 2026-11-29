@@ -30,7 +30,7 @@ Send only this set of fields, with no query string. This is a format example, no
 }
 ```
 
-The JSON is for a human GRCh38 SNV: `pos` is a positive one-based integer, the chromosome is `chr1`–`chr22`, `chrX`, or `chrY`, and `ref` and `alt` are different uppercase single bases. K562 (`EFO:0002067`) is the default; expanded live inference is restricted to dropdown presets advertised by the worker. `Custom…` is not an additional live condition. The worker validates the reference, approved condition and supported bin bounds. Raw sequence uploads, arbitrary conditions, multi-base alleles, queue submission, and sharing provider keys are not part of this API.
+The JSON is for a human GRCh38 SNV: `pos` is a positive one-based integer, the chromosome is `chr1`–`chr22`, `chrX`, or `chrY`, and `ref` and `alt` are different uppercase single bases. K562 (`EFO:0002067`) is the default; expanded live inference is restricted to dropdown presets advertised by the worker. The browser offers only named presets. The worker validates the reference, approved condition and supported bin bounds. Raw sequence uploads, arbitrary conditions, multi-base alleles, queue submission, and sharing provider keys are not part of this API.
 
 The browser first checks the cache and offers a live action for a supported miss in an enabled deployment. It never automatically runs live on URL open, refresh, or history navigation. A concurrent cache fill can still turn a live-path request into a cache hit with no provider calls; on a real live miss the worker produces observed AG2 histone and ATAC tracks from two calls, without AG1 or frozen MLP scores. The frontend labels the latter **Live AG2 BYOK · Result not stored**. New live results are not written to disk or to a shared cache.
 

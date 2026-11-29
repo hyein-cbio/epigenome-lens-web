@@ -48,39 +48,22 @@ function getConditionLabel(curie) {
 }
 
 function getSelectedCondition() {
-  const sel = byId('condition-select');
-  if (!sel) return activeCondition || DEFAULT_CONDITION;
-  if (sel.value === '__custom__') {
-    const custom = (byId('custom-condition-input')?.value || '').trim();
-    return custom || activeCondition || DEFAULT_CONDITION;
-  }
-  return sel.value || DEFAULT_CONDITION;
+  return byId('condition-select')?.value || activeCondition;
 }
 
 function syncConditionUi(curie) {
-  const resolved = (curie || DEFAULT_CONDITION).trim() || DEFAULT_CONDITION;
+  const resolved = Object.hasOwn(CONDITION_LABELS, curie) ? curie : DEFAULT_CONDITION;
   activeCondition = resolved;
   const sel = byId('condition-select');
-  const customInput = byId('custom-condition-input');
   const pill = byId('condition-curie-pill');
   const hint = byId('condition-scope-hint');
-  if (sel && customInput) {
-    const isPreset = [...sel.options].some((o) => o.value === resolved && o.value !== '__custom__');
-    if (isPreset) {
-      sel.value = resolved;
-      customInput.hidden = true;
-    } else {
-      sel.value = '__custom__';
-      customInput.hidden = false;
-      customInput.value = resolved;
-    }
-  }
+  if (sel) sel.value = resolved;
   const label = getConditionLabel(resolved);
   if (pill) pill.textContent = resolved;
   if (hint) {
     hint.textContent = resolved === DEFAULT_CONDITION
       ? '10k cohort cache + frozen MLP available'
-      : `Live AG2 + AG1 tracks for ${label}`;
+      : `AG2 BYOK on supported cache misses for ${label}`;
   }
 }
 
@@ -2430,31 +2413,7 @@ function bindEvents() {
   });
 
   const condSel = byId('condition-select');
-  const customCond = byId('custom-condition-input');
-  if (condSel && customCond) {
-    condSel.addEventListener('change', () => {
-      if (condSel.value === '__custom__') {
-        customCond.hidden = false;
-        customCond.focus();
-        const cur = customCond.value.trim();
-        if (cur) syncConditionUi(cur);
-        else {
-          byId('condition-curie-pill').textContent = 'Custom CURIE';
-          byId('condition-scope-hint').textContent = 'Enter any valid EFO:, CL:, or UBERON: ontology CURIE';
-        }
-      } else {
-        customCond.hidden = true;
-        syncConditionUi(condSel.value);
-      }
-    });
-    customCond.addEventListener('input', () => {
-      const cur = customCond.value.trim();
-      if (cur) {
-        activeCondition = cur;
-        byId('condition-curie-pill').textContent = cur;
-      }
-    });
-  }
+  condSel?.addEventListener('change', () => syncConditionUi(condSel.value));
 
   const input = byId('query-input');
   input.addEventListener('input', () => {
@@ -2577,6 +2536,15 @@ function loadFromUrl() {
   const rawPage = p.get('page');
   const requestedPage = parsePositivePage(rawPage);
   const urlCondition = p.get('condition') || DEFAULT_CONDITION;
+  if (!Object.hasOwn(CONDITION_LABELS, urlCondition)) {
+    beginNavigation();
+    currentPayload = null;
+    byId('workspace').hidden = true;
+    byId('query-input').value = chrom && pos && ref && alt ? `${chrom}:${pos} ${ref}>${alt}` : q || '';
+    byId('clear-input').hidden = !byId('query-input').value;
+    showError('This link uses a condition that is no longer selectable. Choose a cell line and search again.');
+    return;
+  }
   syncConditionUi(urlCondition);
 
   // If URL matches the currently loaded variant + condition, apply/clear track state locally without refetching
