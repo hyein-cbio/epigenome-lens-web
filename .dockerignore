@@ -1,0 +1,6 @@
+# Send only the backend source; data, cache, and secrets stay out of the build.
+**
+!Dockerfile
+!query_server.py
+!epigenome_lens/
+!epigenome_lens/*.py
