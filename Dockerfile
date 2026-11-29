@@ -10,7 +10,6 @@ RUN python -m pip install --no-cache-dir numpy==2.2.6 scipy==1.15.3 \
     && chown 65534:65534 /cache
 
 COPY epigenome_lens/*.py ./epigenome_lens/
-COPY query_server.py ./
 
 USER 65534:65534
-CMD ["python", "-m", "query_server", "--host", "127.0.0.1", "--port", "8780", "--cache-dir", "/cache"]
+CMD ["python", "-m", "epigenome_lens.query_server", "--host", "127.0.0.1", "--port", "8780", "--cache-dir", "/cache"]
