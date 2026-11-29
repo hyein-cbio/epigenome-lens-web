@@ -49,6 +49,66 @@ function harness({ reply = () => ({ status: 'ok' }), protocol = 'https:' } = {})
     setKey: () => run(`tabApiKey = ${JSON.stringify(KEY)}`) };
 }
 
+function themeHarness() {
+  const makeTarget = () => ({
+    attributes: {},
+    listeners: new Map(),
+    addEventListener(name, listener) {
+      if (!this.listeners.has(name)) this.listeners.set(name, []);
+      this.listeners.get(name).push(listener);
+    },
+    setAttribute(name, value) { this.attributes[name] = value; },
+    focus() {},
+  });
+  const options = ['light', 'dark', 'system'].map((themeChoice) => ({
+    ...makeTarget(),
+    dataset: { themeChoice },
+  }));
+  const trigger = makeTarget();
+  const settings = { open: true };
+  const menu = Object.assign(makeTarget(), {
+    hidden: true,
+    querySelectorAll: () => options,
+    querySelector: () => options.find((option) => option.attributes['aria-checked'] === 'true'),
+  });
+  const picker = { contains: (target) => target === trigger || target === menu || options.includes(target) };
+  const nodes = new Map([
+    ['theme-toggle', trigger],
+    ['theme-menu', menu],
+    ['theme-picker', picker],
+    ['byok-settings', settings],
+  ]);
+  const document = {
+    documentElement: { dataset: {} },
+    activeElement: null,
+    getElementById: (id) => nodes.get(id) || null,
+    querySelectorAll: (selector) => selector === '.theme-option' ? options : [],
+    addEventListener() {},
+  };
+  const context = vm.createContext({
+    document,
+    window: { matchMedia: () => null },
+    localStorage: { getItem: () => null, setItem() {} },
+  });
+  const run = (source) => vm.runInContext(source, context);
+  run(app);
+  run('initTheme()');
+  const click = (target) => {
+    for (const listener of target.listeners.get('click') || []) listener({ target, stopPropagation() {} });
+  };
+  return { document, menu, options, run, settings, trigger, click };
+}
+
+test('opening the theme menu closes the BYOK popover so theme choices remain usable', () => {
+  const h = themeHarness();
+  h.click(h.trigger);
+  assert.equal(h.settings.open, false);
+  assert.equal(h.menu.hidden, false);
+  h.click(h.options.find((option) => option.dataset.themeChoice === 'dark'));
+  assert.equal(h.document.documentElement.dataset.theme, 'dark');
+  assert.equal(h.menu.hidden, true);
+});
+
 test('cache requests and GETs do not attach a saved key', async () => {
   const h = harness();
   h.enable();
