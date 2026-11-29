@@ -35,6 +35,7 @@ function harness({ reply = () => ({ status: 'ok' }), protocol = 'https:' } = {})
   });
   const run = (source) => vm.runInContext(source, context);
   run(app);
+  const renderCacheMissCard = context.showCacheMissCard;
   run(`
     hideSuggest = () => {};
     stopPolling = () => {};
@@ -46,7 +47,7 @@ function harness({ reply = () => ({ status: 'ok' }), protocol = 'https:' } = {})
     syncByokUi = () => {};
   `);
   return { context, run, requests, notices, session, enable: () => run('serverStatus = { live_mode: "byok", live_available: true };'),
-    setKey: () => run(`tabApiKey = ${JSON.stringify(KEY)}`) };
+    setKey: () => run(`tabApiKey = ${JSON.stringify(KEY)}`), restoreCacheMissCard: () => { context.showCacheMissCard = renderCacheMissCard; } };
 }
 
 function themeHarness() {
@@ -202,6 +203,158 @@ test('an alternate BYOK status flag enables a normal synchronous success', async
   const result = await h.run(`apiPost('/api/query', ${JSON.stringify(liveBody)}, { apiKey: tabApiKey })`);
   assert.equal(result.status, 'ok');
   assert.equal(h.requests[0].options.headers['X-AlphaGenome-Key'], KEY);
+});
+
+function liveResult() {
+  return {
+    status: 'ok',
+    variant: { chrom: 'chr1', pos: 101, ref: 'A', alt: 'C', rsid: 'rs123', condition: 'EFO:0002067' },
+    condition: { curie: 'EFO:0002067', label: 'K562' },
+    cache: {
+      tier: 'live_cached', elapsed_seconds: 1.25,
+      rpc: { attempts: 4, succeeded: 4, retries: 0, failed: 0, cache_hits: 0 },
+    },
+    cross_check: { has_discrepancy: false, ag1_supported: true, summary: 'Concordant', diverging_labels: [] },
+    thresholds: {},
+    ag2: {
+      tracks_bundle: {
+        tracks: [{
+          id: 'h3k27ac-observed', mark: 'H3K27ac', kind: 'histone', imputation_mode: 'observed',
+          bin_ref: 0.2, bin_alt: 0.4, bin_delta: 0.2, bin_rel_pct: 100, bin_rel_ge_1pct: true,
+        }],
+        variant_bin: { start: 0, end: 200 },
+        provenance: { api_version: 'v2', sdk_version: '1.0', model_version: 'test-model' },
+      },
+      top_perturbed: [],
+    },
+  };
+}
+
+function workspaceDom(h) {
+  const elements = new Map();
+  const createElement = (tagName) => {
+    let ownText = '';
+    const children = [];
+    const node = {
+      tagName,
+      children,
+      dataset: {},
+      listeners: new Map(),
+      className: '',
+      classList: {
+        add() {},
+        remove() {},
+        toggle() {},
+      },
+      append(...items) { children.push(...items); },
+      replaceChildren(...items) {
+        children.length = 0;
+        ownText = '';
+        this.append(...items);
+      },
+      setAttribute() {},
+      addEventListener(name, listener) {
+        if (!this.listeners.has(name)) this.listeners.set(name, []);
+        this.listeners.get(name).push(listener);
+      },
+    };
+    Object.defineProperty(node, 'textContent', {
+      get: () => ownText + children.map((child) => child.textContent).join(''),
+      set: (value) => {
+        ownText = String(value ?? '');
+        children.length = 0;
+      },
+    });
+    return node;
+  };
+  const document = {
+    title: '',
+    getElementById(id) {
+      if (!elements.has(id)) {
+        const node = createElement('div');
+        if (id === 'condition-select') {
+          node.options = [{ value: 'EFO:0002067' }];
+          node.value = 'EFO:0002067';
+        }
+        elements.set(id, node);
+      }
+      return elements.get(id);
+    },
+    createElement,
+    querySelectorAll: () => [],
+    querySelector: () => null,
+  };
+  h.context.document = document;
+  h.run('drawTracksCanvas = () => {}');
+  return { document, elements };
+}
+
+function assertLiveWorkspace(dom) {
+  assert.equal(dom.elements.get('workspace').hidden, false);
+  assert.match(dom.document.title, /rs123 \(A>C\) · K562 · Epigenome Lens/);
+  assert.match(dom.elements.get('telemetry-banner').textContent, /chr1:101/);
+  assert.match(dom.elements.get('telemetry-banner').textContent, /Live Query \(1.25s\) · 4 API calls · 4 ok · Cached/);
+  assert.match(dom.elements.get('ag2-summary-callout').textContent, /1 of 1 evaluable observed K562 channels show/);
+  assert.equal(dom.elements.get('ag2-summary-cards').children.length, 1);
+  assert.match(dom.elements.get('ag2-summary-cards').textContent, /H3K27ac/);
+  assert.match(dom.elements.get('provenance-panel').textContent, /AG2 Run Provenance/);
+}
+
+test('manual live confirmation after a cache miss renders the successful response', async () => {
+  const responses = [cacheMiss, liveResult()];
+  const h = harness({ reply: () => responses.shift() });
+  h.enable();
+  h.setKey();
+  const dom = workspaceDom(h);
+  h.run(`
+    makeKeyEditor = () => document.createElement('div');
+    showFeedback = (card) => {
+      const findButton = (node) => {
+        if (node.id === 'confirm-live-query-btn') return node;
+        for (const child of node.children) {
+          const found = findButton(child);
+          if (found) return found;
+        }
+        return null;
+      };
+      globalThis.confirmedButton = findButton(card);
+      record('cache miss card');
+    };
+    clearFeedback = () => {};
+    updateUrl = () => {};
+  `);
+  h.restoreCacheMissCard();
+  await h.run(`runTextQuery('rs1', { allowLive: false })`);
+  h.run(`globalThis.confirmedButton.listeners.get('click')[0]()`);
+  await new Promise(setImmediate);
+  assert.equal(h.requests.length, 2);
+  assert.equal(JSON.parse(h.requests[0].options.body).allow_live, false);
+  assert.equal(JSON.stringify(h.requests[0]).includes(KEY), false);
+  assert.equal(JSON.parse(h.requests[1].options.body).allow_live, true);
+  assert.equal(h.requests[1].options.headers['X-AlphaGenome-Key'], KEY);
+  assert.deepEqual(h.notices, [['cache miss card']]);
+  assertLiveWorkspace(dom);
+});
+
+test('auto-live renders a successful response after the cache-miss lookup', async () => {
+  const responses = [cacheMiss, liveResult()];
+  const h = harness({ reply: () => responses.shift() });
+  h.enable();
+  h.setKey();
+  const dom = workspaceDom(h);
+  h.run(`
+    byId('auto-live').checked = true;
+    clearFeedback = () => {};
+    updateUrl = () => {};
+  `);
+  await h.run(`runTextQuery('rs1')`);
+  await new Promise(setImmediate);
+  assert.equal(h.requests.length, 2);
+  assert.equal(JSON.parse(h.requests[0].options.body).allow_live, false);
+  assert.equal(JSON.stringify(h.requests[0]).includes(KEY), false);
+  assert.equal(JSON.parse(h.requests[1].options.body).allow_live, true);
+  assert.equal(h.requests[1].options.headers['X-AlphaGenome-Key'], KEY);
+  assertLiveWorkspace(dom);
 });
 
 test('live errors, queued payloads and reflected keys are not surfaced to the UI', async () => {
