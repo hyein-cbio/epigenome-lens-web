@@ -390,17 +390,99 @@ test('cache miss to manual BYOK live query sends key only on live route and neve
   expect(stored.session).not.toContain(liveKey);
 });
 
+function holdSuggestResponse() {
+  let release;
+  const ready = new Promise((resolve) => { release = resolve; });
+  return { ready, release };
+}
+
+async function controlSuggestions(page) {
+  await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+  await page.clock.pauseAt(new Date('2026-01-01T01:00:00Z'));
+  await page.evaluate(() => {
+    // Observe completion after the app has parsed the mock response and handled it.
+    const fetchSuggestions = window.fetchSuggestions;
+    window.suggestionUpdates = new Map();
+    window.fetchSuggestions = (query) => {
+      const update = fetchSuggestions(query);
+      window.suggestionUpdates.set(query, update);
+      return update;
+    };
+  });
+  return {
+    async advanceToRequest(query, ms = 140) {
+      await Promise.all([
+        page.waitForRequest((request) => {
+          const url = new URL(request.url());
+          return url.pathname === '/api/suggest' && url.searchParams.get('q') === query;
+        }),
+        page.clock.runFor(ms),
+      ]);
+    },
+    waitForUpdate: (query) => page.evaluate((q) => window.suggestionUpdates.get(q).then(() => {}), query),
+  };
+}
+
+test('editing and deleting input invalidate stale suggestions during debounce', async ({ page }) => {
+  const old = holdSuggestResponse();
+  const cleared = holdSuggestResponse();
+  const responses = new Map([['rs12', old.ready], ['rs1234', null], ['rs99', cleared.ready]]);
+  const requests = [];
+  await openApp(page, {
+    apiHandler: async (route, request, url) => {
+      if (url.pathname !== '/api/suggest' || request.method() !== 'GET') return false;
+      const q = url.searchParams.get('q');
+      requests.push(q);
+      if (!responses.has(q)) throw new Error(`Unexpected suggestion request: ${q}`);
+      await responses.get(q);
+      await route.fulfill({ json: { variants: [{ rsid: q, genes: [], chrom: 'chr1', pos: 100, ref: 'A', alt: 'G' }] } });
+      return true;
+    },
+  });
+  const suggestions = await controlSuggestions(page);
+  const input = page.locator('#query-input');
+  const box = page.locator('#suggest-box');
+
+  await input.fill('rs12');
+  await suggestions.advanceToRequest('rs12');
+  await input.fill('rs123');
+  await page.clock.runFor(60);
+  await input.fill('rs1234');
+  old.release();
+  await suggestions.waitForUpdate('rs12');
+  await expect(box).toBeHidden();
+  await expect(box).toBeEmpty();
+
+  await page.clock.runFor(139);
+  expect(await page.evaluate(() => [...window.suggestionUpdates.keys()])).toEqual(['rs12']);
+  await suggestions.advanceToRequest('rs1234', 1);
+  await suggestions.waitForUpdate('rs1234');
+  await expect(box.locator('.suggest-item')).toHaveCount(1);
+  await expect(box).toContainText('rs1234');
+  await expect(box).toBeVisible();
+
+  await input.fill('rs99');
+  await expect(box).toBeEmpty();
+  await suggestions.advanceToRequest('rs99');
+  await input.fill('');
+  cleared.release();
+  await suggestions.waitForUpdate('rs99');
+  await expect(box).toBeHidden();
+  await expect(box).toBeEmpty();
+  await page.clock.runFor(140);
+  expect(requests).toEqual(['rs12', 'rs1234', 'rs99']);
+});
+
 test('gene matches paginate cleanly and stale suggest responses never reopen after submit', async ({ page }) => {
   const variants = Array.from({ length: 65 }, (_, i) => ({
     rsid: `rs${1000 + i}`, chrom: 'chr7', pos: 117500000 + i * 10, ref: 'A', alt: 'G', threshold_discordant: i === 0,
   }));
-  let releaseSuggest;
-  const suggestReady = new Promise((resolve) => { releaseSuggest = resolve; });
+  const pending = holdSuggestResponse();
 
   await openApp(page, {
     apiHandler: async (route, request, url) => {
       if (url.pathname === '/api/suggest' && request.method() === 'GET') {
-        await suggestReady;
+        await pending.ready;
         await route.fulfill({ json: { genes: [{ gene: 'CFTR', count: 65, discordant: 1 }], variants: [], locus: null } });
         return true;
       }
@@ -412,16 +494,19 @@ test('gene matches paginate cleanly and stale suggest responses never reopen aft
     },
   });
 
-  await page.locator('#query-input').fill('CFTR');
-  await page.waitForTimeout(180); // let suggest debounce fire
-  await page.locator('#submit-btn').click();
+  const suggestions = await controlSuggestions(page);
+  const input = page.locator('#query-input');
+  await input.fill('CFTR');
+  await suggestions.advanceToRequest('CFTR');
+  await input.press('Enter');
   await expect(page.locator('#gene-match-grid .gene-match-btn')).toHaveCount(60);
   await expect(page.locator('#gene-page-label')).toHaveText('Page 1 of 2');
 
-  // Release delayed /api/suggest after submit -> suggest box must remain hidden
-  releaseSuggest();
-  await page.waitForTimeout(80);
+  pending.release();
+  await suggestions.waitForUpdate('CFTR');
   await expect(page.locator('#suggest-box')).toBeHidden();
+  await expect(page.locator('#suggest-box')).toBeEmpty();
+  await page.clock.resume();
 
   // Navigate to page 2 and back to page 1
   await page.locator('#gene-next-btn').click();

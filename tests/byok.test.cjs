@@ -14,7 +14,7 @@ const cacheMiss = {
 const liveQueryVariant = { chrom: 'chr1', pos: 101, ref: 'A', alt: 'C', condition: 'EFO:0002067' };
 const liveCacheMiss = { ...cacheMiss, variant: liveQueryVariant };
 
-function harness({ reply = () => ({ status: 'ok' }), protocol = 'https:' } = {}) {
+function harness({ reply = () => ({ status: 'ok' }), protocol = 'https:', stubSuggestions = true } = {}) {
   const requests = [];
   const notices = [];
   const session = new Map();
@@ -39,8 +39,8 @@ function harness({ reply = () => ({ status: 'ok' }), protocol = 'https:' } = {})
   const run = (source) => vm.runInContext(source, context);
   run(app);
   const renderCacheMissCard = context.showCacheMissCard;
+  if (stubSuggestions) context.hideSuggest = () => {};
   run(`
-    hideSuggest = () => {};
     stopPolling = () => {};
     showLoading = () => {};
     showError = (message) => record('error', message);
@@ -508,11 +508,11 @@ test('Clear immediately prevents another live query from reusing the key', async
 test('fetchSuggestions discards out-of-order stale responses and respects hideSuggest', async () => {
   const pending = [];
   const h = harness({
+    stubSuggestions: false,
     reply: (path) => new Promise((resolve) => pending.push({ path, resolve })),
   });
   const dom = workspaceDom(h);
   h.context.clearTimeout = clearTimeout;
-  h.run(`hideSuggest = () => { suggestToken += 1; const box = byId('suggest-box'); box.hidden = true; box.replaceChildren(); };`);
 
   const first = h.run(`fetchSuggestions('rs12')`);
   const second = h.run(`fetchSuggestions('rs1234')`);
@@ -534,7 +534,7 @@ test('fetchSuggestions discards out-of-order stale responses and respects hideSu
   assert.match(dom.elements.get('suggest-box').textContent, /rs1234/);
   assert.doesNotMatch(dom.elements.get('suggest-box').textContent, /rs1200/);
 
-  // In-flight query aborted by hideSuggest -> must NOT reopen box
+  // hideSuggest invalidates an in-flight response.
   const third = h.run(`fetchSuggestions('rs99')`);
   h.run(`hideSuggest()`);
   assert.equal(dom.elements.get('suggest-box').hidden, true);
@@ -543,6 +543,61 @@ test('fetchSuggestions discards out-of-order stale responses and respects hideSu
   });
   await third;
   assert.equal(dom.elements.get('suggest-box').hidden, true);
+});
+
+test('input immediately invalidates suggestions before the next debounce fires', async () => {
+  const replies = new Map();
+  const h = harness({
+    stubSuggestions: false,
+    reply: (path) => new Promise((resolve) => replies.set(path, resolve)),
+  });
+  const { document } = workspaceDom(h);
+  document.addEventListener = () => {};
+  h.context.window = { addEventListener() {} };
+  const timers = new Map();
+  h.context.setTimeout = (callback, delay) => {
+    const id = Symbol();
+    timers.set(id, { callback, delay });
+    return id;
+  };
+  h.context.clearTimeout = (id) => timers.delete(id);
+  h.run('bindEvents()');
+  const input = document.getElementById('query-input');
+  const box = document.getElementById('suggest-box');
+  const edit = (value) => {
+    input.value = value;
+    input.listeners.get('input')[0]();
+  };
+  const fireDebounce = () => {
+    assert.equal(timers.size, 1);
+    const [[id, { callback, delay }]] = timers;
+    assert.equal(delay, 140);
+    timers.delete(id);
+    return callback();
+  };
+  const reply = (q) => replies.get(`/api/suggest?q=${q}`)({ genes: [{ gene: q, count: 1 }] });
+
+  edit('OLD');
+  const stale = fireDebounce();
+  edit('NEW');
+  edit('NEWEST');
+  reply('OLD');
+  await stale;
+  assert.equal(box.hidden, true);
+  assert.equal(box.children.length, 0);
+  assert.deepEqual(h.requests.map((r) => r.path), ['/api/suggest?q=OLD']);
+
+  const latest = fireDebounce();
+  reply('NEWEST');
+  await latest;
+  assert.equal(box.hidden, false);
+  assert.match(box.textContent, /NEWEST/);
+
+  edit('');
+  assert.equal(box.hidden, true);
+  assert.equal(box.children.length, 0);
+  await fireDebounce();
+  assert.deepEqual(h.requests.map((r) => r.path), ['/api/suggest?q=OLD', '/api/suggest?q=NEWEST']);
 });
 
 test('apiGet and non-live apiPost surface clean HTTP errors for non-JSON error pages', async () => {

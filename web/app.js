@@ -2456,7 +2456,7 @@ function bindEvents() {
   const input = byId('query-input');
   input.addEventListener('input', () => {
     byId('clear-input').hidden = !input.value;
-    clearTimeout(suggestTimer);
+    hideSuggest();
     suggestTimer = setTimeout(() => fetchSuggestions(input.value), 140);
   });
   input.addEventListener('blur', () => setTimeout(hideSuggest, 150));
