@@ -70,6 +70,8 @@ No matching HTTP Logpush job, Worker, or payload capture is a valid finding; do 
 
 For the separate production origin, completed operator checks, and activation controls, see [edge security](BYOK_EDGE_SECURITY.md) and the [production BYOK release runbook](BYOK_RELEASE.md). This staging procedure does not activate public BYOK. Review the [AlphaGenome FAQ](https://www.alphagenomedocs.com/faqs.html#what-terms-of-use-apply-and-is-commercial-access-available) and [terms](https://alphagenome.google/terms) before exposing real prediction as an unauthenticated feature; the provider describes direct API outputs as non-commercial research only.
 
+The historical Vercel Preview rehearsal used a separate signed Mock route and was retired after production verification. The basic Access-protected staging UI and its `/api/status`, `/api/suggest`, and `/api/query` routes remain available; the retired `/api/rollout/*` routes are not served.
+
 ## 5. Diagnose and roll back
 
 | Observation | First check |

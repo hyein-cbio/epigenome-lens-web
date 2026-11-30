@@ -1,0 +1,14 @@
+[Unit]
+Description=Epigenome Lens signed BYOK Tunnel ingress (loopback)
+
+[Service]
+Type=simple
+ExecStartPre=/usr/sbin/nginx -t -p %h/.local/state/epigenome-lens/byok/ingress/ -c nginx.conf
+ExecStart=/usr/sbin/nginx -p %h/.local/state/epigenome-lens/byok/ingress/ -c nginx.conf
+Restart=on-failure
+NoNewPrivileges=yes
+UMask=0077
+LimitCORE=0
+
+[Install]
+WantedBy=default.target
