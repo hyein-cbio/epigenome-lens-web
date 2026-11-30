@@ -9,6 +9,7 @@ from pathlib import Path
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
 from api_http import assert_json, request
 from test_query_server import EXAMPLES, create_fixtures
@@ -173,6 +174,13 @@ class MockByokBackendTest(unittest.TestCase):
         self.assertEqual(result["cache"]["tier"], "byok_live")
         self.assertEqual(calls, [9201])
         self.assertFalse(self.fixtures["cache_dir"].exists())
+
+    def test_unexpected_handler_failure_stays_redacted_in_byok_mode(self):
+        with patch.object(self.engine, "query_variant", side_effect=RuntimeError(KEY)):
+            data = self.assert_clean_response(self.post(key=KEY), KEY, expected=500)
+        self.assertEqual(data, {"status": "error", "message": "Request failed."})
+        self.assertIn("BYOK API: request error", self.log.getvalue())
+        self.assertEqual(self.provider_positions, [])
 
     def test_mock_failure_timeout_and_echo_are_sanitized(self):
         for index, (key, status) in enumerate(((REJECTED_KEY, 401), (ERROR_KEY, 502), (ECHO_KEY, 502), (TIMEOUT_KEY, 504)), 1):

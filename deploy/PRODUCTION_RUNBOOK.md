@@ -15,7 +15,7 @@ Browser -> Vercel /api/byok/live -> api.epigenome-lens.cc (Access Service Auth)
         -> signed BYOK worker :18889 -> AlphaGenome 2
 ```
 
-- The **canonical frontend** is `https://epigenome-lens.cc`. The Vercel alias `https://epigenome-lens-web.vercel.app` always serves cache-only, even if canonical BYOK is enabled. The apex uses the Vercel-assigned DNS record, **DNS only**; the API subdomains are proxied via Cloudflare.
+- The **canonical frontend** is `https://epigenome-lens.cc`. Vercel redirects `www.epigenome-lens.cc` to the canonical host with HTTP 308, preserving the path and query string. The Vercel alias `https://epigenome-lens-web.vercel.app` always serves cache-only, even if canonical BYOK is enabled. The apex uses the Vercel-assigned DNS record, **DNS only**; the API subdomains are proxied via Cloudflare.
 - [Vercel rewrites](../vercel.json) send only `/api/status`, `/api/suggest`, and `/api/query` to the independent cache origin. It returns `X-Lens-Cache-Origin: cache.epigenome-lens.cc`; the cache Nginx strips `X-AlphaGenome-Key`. `GET /api/status` reporting `live_available: false` is **always expected** there.
 - `/api/byok/status` and `/api/byok/live` are Vercel functions, **not** cache rewrites. The canonical UI advertises live only if `/api/byok/status` reports readiness. Browser history, URL opens, and preflight lookups stay keyless. The worker validates the variant and checks the local cache again before contacting AlphaGenome.
 - The public worker advertises `ag2_reference` with all nine named dropdown presets; the single-attempt canary stays K562-only. The initial expansion checked provider metadata for all nine and verified a protected HepG2 prediction with seven observed tracks, two RPCs, zero retries, and no cache write. H1-hESC and HeLa-S3 have no observed ATAC tracks; no imputed or other-cell-line tracks are substituted. For condition approval and rollback, see [BYOK release controls](BYOK_RELEASE.md#approve-built-in-live-cell-lines).
@@ -63,6 +63,22 @@ systemctl is-active cloudflared nginx docker
 3. For a live release, confirm the dedicated Vercel Production flag, private Access app, cache bypass, scoped Firewall rule, and requested activation mode. Use the pinned release scripts, not a hand-edited container or Preview deployment. An enabled gateway flag is not sufficient: the worker gate must confirm readiness. Do not remove a spent canary receipt to open public BYOK.
 
 **Evidence boundaries:** The protected Production canary completed a real AG2 result with two RPCs, no retry, and no result cache. A separate synthetic test observed cancellation all the way to the VPS. Public smoke tests check routing and fail-closed behavior and never dispatch provider requests; they do not establish that real inference or transport cancellation was exercised after each deployment.
+
+### Enforce HTTPS on the public cache hostname (Cloudflare)
+
+In the `epigenome-lens.cc` zone, confirm `cache.epigenome-lens.cc` is proxied and already serves `https://cache.epigenome-lens.cc/api/status` successfully. Scope both rules to the cache hostname; leave the apex DNS, private BYOK Access policy, and Tunnel's loopback HTTP service unchanged.
+
+1. Open **Rules → Overview → Create rule → Redirect Rule** ([Cloudflare instructions](https://developers.cloudflare.com/rules/url-forwarding/single-redirects/create-dashboard/)). Choose **Wildcard pattern**. Set **Request URL** to `http://cache.epigenome-lens.cc/*` and **Target URL** to `https://cache.epigenome-lens.cc/${1}`. Enable **Preserve query string**. Start with **307** while testing; then switch to **308** once verified. Both preserve the method for clients that follow redirects, including cache POSTs. Clients should use HTTPS directly; a redirect cannot protect a request already sent over HTTP.
+2. Under **Rules → Overview → Create rule → Response Header Transform Rule** ([Cloudflare instructions](https://developers.cloudflare.com/rules/transform/response-header-modification/create-dashboard/)), use the custom filter `(http.host eq "cache.epigenome-lens.cc" and ssl)`. Select **Set static** and set `Strict-Transport-Security` to `max-age=86400`. Increase the value after confirming HTTPS is stable. Do not enable `includeSubDomains` or `preload` for this change.
+3. Verify the HTTP redirect, the HTTPS header, and the existing Vercel cache rewrite. Use the GET requests below without following redirects:
+
+   ```sh
+   curl -sS -D - -o /dev/null 'http://cache.epigenome-lens.cc/api/status?check=1'
+   curl -sS -D - -o /dev/null 'https://cache.epigenome-lens.cc/api/status'
+   curl -fsS 'https://epigenome-lens.cc/api/status'
+   ```
+
+   Expect 307 during testing (308 after making it permanent) with `Location: https://cache.epigenome-lens.cc/api/status?check=1`, then 200 with `Strict-Transport-Security: max-age=86400` on the cache HTTPS response. The Vercel API should still return cache-only JSON. If rolling back HSTS, first serve `max-age=0` over HTTPS; simply removing the rule does not clear existing browser policies immediately.
 
 ## 4. Observe the safe signals
 

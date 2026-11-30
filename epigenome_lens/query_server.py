@@ -165,6 +165,14 @@ def make_handler(engine: QueryEngine, *, byok_mock: Callable[[dict, str], dict] 
             self.end_headers()
             self.wfile.write(body)
 
+        def _send_internal_error(self, exc: Exception) -> None:
+            # The BYOK log_error override drops exception text, which may contain a key.
+            self.log_error("Unexpected %s failure (%s): %s", self.command, type(exc).__name__, exc)
+            self._send_json(
+                {"status": "error", "message": "Request failed."},
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+            )
+
         def _send_reference_unavailable(self, exc: ReferenceUnavailable) -> None:
             self.log_error("%s", exc)
             self._send_json(
@@ -268,8 +276,7 @@ def make_handler(engine: QueryEngine, *, byok_mock: Callable[[dict, str], dict] 
                 self._send_json({"status": "error", "message": str(exc) if not byok_enabled else "Invalid request."},
                                 HTTPStatus.BAD_REQUEST)
             except Exception as exc:
-                self._send_json({"status": "error", "message": str(exc) if not byok_enabled else "Request failed."},
-                                HTTPStatus.INTERNAL_SERVER_ERROR)
+                self._send_internal_error(exc)
 
         def do_POST(self):
             if not self._enforce_local_client() or not self._enforce_json_content_type():
@@ -306,8 +313,7 @@ def make_handler(engine: QueryEngine, *, byok_mock: Callable[[dict, str], dict] 
                 self._send_json({"status": "error", "message": str(exc) if not byok_enabled else "Invalid request."},
                                 HTTPStatus.BAD_REQUEST)
             except Exception as exc:
-                self._send_json({"status": "error", "message": str(exc) if not byok_enabled else "Request failed."},
-                                HTTPStatus.INTERNAL_SERVER_ERROR)
+                self._send_internal_error(exc)
 
     return Handler
 

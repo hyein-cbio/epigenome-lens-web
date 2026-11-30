@@ -56,6 +56,7 @@ These checks are opt-in. With only `LENS_TEST_URL` set they validate status and 
 
 ```sh
 LENS_TEST_URL=https://epigenome-lens.cc \
+LENS_TEST_WWW_URL=https://www.epigenome-lens.cc \
 LENS_TEST_ORIGIN=https://epigenome-lens.cc \
 LENS_TEST_CACHE_ORIGIN=cache.epigenome-lens.cc \
 LENS_TEST_AG2_RSID=rs75527207 \
@@ -95,6 +96,6 @@ To isolate a deployment failure, point `LENS_TEST_URL` at one hop at a time and 
 | --- | --- |
 | Docker API (`http://127.0.0.1:8780` from the VPS) | Leave `LENS_TEST_ORIGIN`, `LENS_TEST_PROXY`, and `LENS_TEST_WEB` unset. |
 | nginx (`http://127.0.0.1:8781` from the VPS) or Cloudflare API hostname | Use the allowed frontend `LENS_TEST_ORIGIN` and `LENS_TEST_PROXY=1`; leave `LENS_TEST_WEB` unset. |
-| Vercel frontend | Use the full command above. `LENS_TEST_WEB=1` checks that the HTML, JS and CSS are served; it does not render the page in a browser. |
+| Vercel frontend | Use the full command above. `LENS_TEST_WEB=1` checks that the HTML, JS and CSS are served and that HTML responses deny framing; it does not render the page in a browser. `LENS_TEST_WWW_URL` additionally checks the 308 redirect without following it. |
 
 The deployed tests send no credentials, never trigger provider computation, and do not follow redirects. If Cloudflare challenges a request, the failure names the challenge and includes its Ray ID, rather than treating a challenge page as a valid API response or an expected proxy rejection.

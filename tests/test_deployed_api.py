@@ -12,6 +12,7 @@ AG2_RSID = os.environ.get("LENS_TEST_AG2_RSID")
 AG1_RSID = os.environ.get("LENS_TEST_AG1_RSID")
 PROXIED = os.environ.get("LENS_TEST_PROXY") == "1"
 WEB = os.environ.get("LENS_TEST_WEB") == "1"
+WWW_URL = os.environ.get("LENS_TEST_WWW_URL")
 CACHE_ORIGIN = os.environ.get("LENS_TEST_CACHE_ORIGIN")
 MISS_QUERY = os.environ.get("LENS_TEST_MISS_QUERY")
 BYOK = os.environ.get("LENS_TEST_BYOK")
@@ -114,6 +115,29 @@ class DeployedApiTest(unittest.TestCase):
                 _, headers, body = response
                 self.assertIn(headers.get("content-type", "").split(";", 1)[0], content_types)
                 self.assertTrue(body.strip(), "empty frontend response")
+
+    @unittest.skipUnless(WEB, "set LENS_TEST_WEB=1 to check a static frontend deployment")
+    def test_frontend_html_cannot_be_framed(self):
+        for path in ("/", "/index.html", "/index.html/", "/byok-canary.html", "/byok-canary.html/"):
+            with self.subTest(path=path):
+                response = request(BASE, "GET", path)
+                assert_status(self, response, 200)
+                _, headers, _ = response
+                self.assertEqual(headers.get("x-frame-options", "").upper(), "DENY")
+                csp = {directive.strip() for directive in headers.get("content-security-policy", "").split(";")}
+                self.assertIn("frame-ancestors 'none'", csp)
+                if path.rstrip("/") == "/byok-canary.html":
+                    cache_control = {item.strip() for item in headers.get("cache-control", "").split(",")}
+                    self.assertTrue({"private", "no-store"} <= cache_control)
+                    self.assertEqual(headers.get("referrer-policy"), "no-referrer")
+
+    @unittest.skipUnless(WWW_URL, "set LENS_TEST_WWW_URL to check the canonical redirect")
+    def test_www_redirect_preserves_path_and_query(self):
+        for path in ("/", "/api/suggest?q=review-check"):
+            with self.subTest(path=path):
+                response = request(WWW_URL, "GET", path)
+                assert_status(self, response, 308)
+                self.assertEqual(response[1].get("location"), BASE.rstrip("/") + path)
 
 
 @unittest.skipUnless(BASE and BYOK, "set LENS_TEST_URL and LENS_TEST_BYOK=ready or closed")

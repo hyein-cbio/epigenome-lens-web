@@ -186,6 +186,17 @@ class QueryServerTest(unittest.TestCase):
                             self.assertEqual(data, {"status": "error", "message": "Reference data is unavailable."})
                             self.assertIn(str(missing), log.getvalue())
 
+    def test_unexpected_failures_are_logged_but_not_returned(self):
+        detail = "synthetic internal cache failure at /private/cache/index.json"
+        for method, path, operation in (("GET", "/api/status", "status_summary"),
+                                        ("POST", "/api/query", "query_variant")):
+            with self.subTest(method=method), redirect_stderr(StringIO()) as log:
+                with patch.object(self.engine, operation, side_effect=RuntimeError(detail)):
+                    response = self.query("chr1:1") if method == "POST" else request(self.base, method, path)
+                self.assertEqual(assert_json(self, response, expected=500),
+                                 {"status": "error", "message": "Request failed."})
+                self.assertIn(f"Unexpected {method} failure (RuntimeError): {detail}", log.getvalue())
+
     def test_live_cache_miss_is_refused(self):
         # Isolated server only. No key, network access or real variant is used.
         refused = assert_json(self, self.query("chr1:9201 A>C", allow_live=True), expected=503)
