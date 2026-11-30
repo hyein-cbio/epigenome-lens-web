@@ -504,3 +504,256 @@ test('Clear immediately prevents another live query from reusing the key', async
   assert.equal(h.requests.length, 0);
   assert.deepEqual(h.notices, [['focus']]);
 });
+
+test('fetchSuggestions discards out-of-order stale responses and respects hideSuggest', async () => {
+  const pending = [];
+  const h = harness({
+    reply: (path) => new Promise((resolve) => pending.push({ path, resolve })),
+  });
+  const dom = workspaceDom(h);
+  h.context.clearTimeout = clearTimeout;
+  h.run(`hideSuggest = () => { suggestToken += 1; const box = byId('suggest-box'); box.hidden = true; box.replaceChildren(); };`);
+
+  const first = h.run(`fetchSuggestions('rs12')`);
+  const second = h.run(`fetchSuggestions('rs1234')`);
+  assert.equal(pending.length, 2);
+
+  // Resolve newer query first
+  pending[1].resolve({
+    variants: [{ rsid: 'rs1234', genes: ['CFTR'], chrom: 'chr7', pos: 100, ref: 'A', alt: 'G' }],
+  });
+  await second;
+  assert.equal(dom.elements.get('suggest-box').hidden, false);
+  assert.match(dom.elements.get('suggest-box').textContent, /rs1234/);
+
+  // Stale first query resolves later -> must NOT overwrite box
+  pending[0].resolve({
+    variants: [{ rsid: 'rs1200', genes: ['OLD'], chrom: 'chr1', pos: 50, ref: 'C', alt: 'T' }],
+  });
+  await first;
+  assert.match(dom.elements.get('suggest-box').textContent, /rs1234/);
+  assert.doesNotMatch(dom.elements.get('suggest-box').textContent, /rs1200/);
+
+  // In-flight query aborted by hideSuggest -> must NOT reopen box
+  const third = h.run(`fetchSuggestions('rs99')`);
+  h.run(`hideSuggest()`);
+  assert.equal(dom.elements.get('suggest-box').hidden, true);
+  pending[2].resolve({
+    variants: [{ rsid: 'rs9999', genes: ['LATE'], chrom: 'chr2', pos: 80, ref: 'G', alt: 'A' }],
+  });
+  await third;
+  assert.equal(dom.elements.get('suggest-box').hidden, true);
+});
+
+test('apiGet and non-live apiPost surface clean HTTP errors for non-JSON error pages', async () => {
+  const h = harness();
+  h.context.fetch = async () => ({
+    ok: false,
+    status: 502,
+    json: async () => { throw new SyntaxError('Unexpected token <'); },
+  });
+  await assert.rejects(h.run(`apiGet('/api/status')`), /HTTP 502/);
+  await assert.rejects(
+    h.run(`apiPost('/api/query', { query: 'rs1', allow_live: false })`),
+    (err) => err.message === 'HTTP 502' && err.status === 502 && err.payload === null,
+  );
+
+  // 200 with corrupt JSON also fails cleanly
+  h.context.fetch = async () => ({
+    ok: true,
+    status: 200,
+    json: async () => { throw new SyntaxError('Unexpected end of JSON'); },
+  });
+  await assert.rejects(h.run(`apiGet('/api/status')`), /Invalid JSON response \(HTTP 200\)/);
+});
+
+test('responseContainsKey detects leaked keys in strings, nested arrays, and object keys while ignoring numeric arrays', () => {
+  const h = harness();
+  assert.equal(h.run(`responseContainsKey({ ref: Array.from({ length: 1000 }, (_, i) => i * 0.1), ok: true }, ${JSON.stringify(KEY)})`), false);
+  assert.equal(h.run(`responseContainsKey({ a: [1, 2, { b: ['prefix-' + ${JSON.stringify(KEY)} + '-suffix'] }] }, ${JSON.stringify(KEY)})`), true);
+  assert.equal(h.run(`responseContainsKey({ deep: { [${JSON.stringify(KEY)}]: 1 } }, ${JSON.stringify(KEY)})`), true);
+  assert.equal(h.run(`responseContainsKey(null, ${JSON.stringify(KEY)})`), false);
+});
+
+test('classifyObservedSummary, formatRelPct, and parsePositivePage handle exact and boundary cases', () => {
+  const h = harness();
+  // formatRelPct boundary where exact flag is false even though rounded pct is 1.0
+  assert.equal(h.run(`formatRelPct(null, null)`), 'n/a (REF = 0)');
+  assert.equal(h.run(`formatRelPct(1.0, false)`), '<1% (rounds to +1%)');
+  assert.equal(h.run(`formatRelPct(-1.0, false)`), '<1% (rounds to -1%)');
+  assert.equal(h.run(`formatRelPct(2.5, true)`), '+2.5%');
+
+  const cls = h.run(`classifyObservedSummary([
+    { mark: 'A', bin_delta: 0.2, bin_rel_pct: 5.0, bin_rel_ge_1pct: true },
+    { mark: 'B', bin_delta: 0.01, bin_rel_pct: 1.0, bin_rel_ge_1pct: false },
+    { mark: 'C', bin_delta: 0.02, bin_rel_pct: 1.0 },
+    { mark: 'D', bin_delta: 0.3, bin_rel_pct: null, bin_rel_ge_1pct: null },
+    { mark: 'E', bin_delta: 0, bin_rel_pct: null, bin_rel_ge_1pct: null },
+  ])`);
+  assert.equal(cls.ge1.length, 1);
+  assert.equal(cls.lt1.length, 1);
+  assert.equal(cls.boundaryAmbiguous.length, 1);
+  assert.equal(cls.na.length, 2);
+  assert.equal(cls.naNonzero.length, 1);
+
+  for (const [raw, expected] of [
+    [null, 1], ['', 1], ['0', 1], ['-3', 1], ['1.5', 1], ['abc', 1], ['999999999999999999999', 1], [' 4 ', 4], [2, 2],
+  ]) {
+    assert.equal(h.run(`parsePositivePage(${JSON.stringify(raw)})`), expected, String(raw));
+  }
+});
+
+test('dismissing missing track notice preserves non-K562 condition in URL', () => {
+  const h = harness();
+  const dom = workspaceDom(h);
+  const urlUpdates = [];
+  h.context.recordUrl = (params, opts) => urlUpdates.push({ params, opts });
+  h.run(`
+    updateUrl = (params, opts) => recordUrl(params, opts);
+    currentPayload = {
+      variant: { chrom: 'chr7', pos: 117587806, ref: 'G', alt: 'C', condition: 'EFO:0001187' },
+      ag2: { tracks_bundle: { tracks: [], variant_bin: { start: 117587800, end: 117588000 } } },
+    };
+    missingTrackNotice = 'missing-channel-id';
+    renderFocusedEvidenceBar();
+  `);
+  const bar = dom.elements.get('focused-track-evidence');
+  assert.equal(bar.hidden, false);
+  const dismissBtn = bar.children.find((c) => c.tagName === 'button');
+  dismissBtn.listeners.get('click')[0]();
+  assert.equal(urlUpdates.length, 1);
+  assert.equal(urlUpdates[0].params.condition, 'EFO:0001187');
+  assert.equal(urlUpdates[0].opts.replace, true);
+  assert.equal(bar.hidden, true);
+});
+
+test('byok-canary.js validates code/key formats, guards concurrent preflight, checks Cache-Control tokens, and clears on pagehide', async () => {
+  const canarySrc = readFileSync(join(__dirname, '../web/byok-canary.js'), 'utf8');
+  const makeElem = (extra = {}) => {
+    const listeners = new Map();
+    return {
+      value: '',
+      hidden: false,
+      disabled: false,
+      textContent: '',
+      listeners,
+      addEventListener(name, fn) {
+        if (!listeners.has(name)) listeners.set(name, []);
+        listeners.get(name).push(fn);
+      },
+      querySelector() { return this._button; },
+      ...extra,
+    };
+  };
+  const readyBtn = makeElem();
+  const readyForm = makeElem({ _button: readyBtn });
+  const runForm = makeElem({ hidden: true });
+  const codeInput = makeElem();
+  const keyInput = makeElem();
+  const output = makeElem();
+  const windowListeners = new Map();
+  const fetchCalls = [];
+  let fetchHandler = async () => ({ ok: true, status: 200, headers: new Headers({ 'Cache-Control': 'private, NO-STORE' }), json: async () => ({ preflight_ok: true, live_profile: 'ag2_k562', live_available: false }) });
+
+  const ctx = vm.createContext({
+    AbortController,
+    AbortSignal,
+    Headers,
+    document: {
+      getElementById(id) {
+        return { ready: readyForm, run: runForm, code: codeInput, key: keyInput, result: output }[id];
+      },
+    },
+    window: {
+      addEventListener(name, fn) {
+        if (!windowListeners.has(name)) windowListeners.set(name, []);
+        windowListeners.get(name).push(fn);
+      },
+    },
+    fetch: async (url, opts) => {
+      fetchCalls.push({ url, opts });
+      return fetchHandler(url, opts);
+    },
+  });
+  vm.runInContext(canarySrc, ctx);
+
+  const submit = async (form) => {
+    for (const fn of form.listeners.get('submit') || []) {
+      await fn({ preventDefault() {} });
+    }
+  };
+
+  // Invalid code format rejected locally
+  codeInput.value = 'not-a-hex-code';
+  await submit(readyForm);
+  assert.equal(fetchCalls.length, 0);
+  assert.match(output.textContent, /temporary canary access code/);
+
+  // Case-insensitive NO-STORE passes; closed canary keeps run hidden
+  const validCode = 'ab'.repeat(32);
+  codeInput.value = validCode;
+  await submit(readyForm);
+  assert.equal(fetchCalls.length, 1);
+  assert.equal(runForm.hidden, true);
+  assert.match(output.textContent, /PASS.*canary is closed/);
+
+  // Substring false-positive cache-control header fails
+  fetchHandler = async () => ({
+    ok: true, status: 200,
+    headers: new Headers({ 'Cache-Control': 'no-store-fake' }),
+    json: async () => ({ preflight_ok: true, live_profile: 'ag2_k562', live_available: true }),
+  });
+  codeInput.value = validCode;
+  await submit(readyForm);
+  assert.match(output.textContent, /NOT READY — Response lacked no-store/);
+
+  // In-flight ready submit guard prevents concurrent duplicate preflight
+  let resolveSlow;
+  fetchHandler = () => new Promise((resolve) => { resolveSlow = resolve; });
+  codeInput.value = validCode;
+  const firstPending = submit(readyForm);
+  codeInput.value = 'bad';
+  await submit(readyForm); // ignored while checking === true
+  assert.equal(fetchCalls.length, 3);
+  resolveSlow({
+    ok: true, status: 200,
+    headers: new Headers({ 'Cache-Control': 'private, no-store' }),
+    json: async () => ({ preflight_ok: true, live_profile: 'ag2_k562', live_available: true }),
+  });
+  await firstPending;
+  assert.equal(runForm.hidden, false);
+
+  // Synthetic mock key rejected locally without fetching
+  keyInput.value = 'synthetic-byok-not-allowed';
+  await submit(runForm);
+  assert.equal(fetchCalls.length, 3);
+  assert.match(output.textContent, /Key format rejected locally/);
+
+  // One real attempt succeeds and locks out a second attempt
+  fetchHandler = async () => ({
+    ok: true, status: 200,
+    headers: new Headers({ 'Cache-Control': 'no-store' }),
+    json: async () => ({
+      status: 'ok',
+      ag2: { tracks_bundle: { tracks: [{ id: 't1' }, { id: 't2' }] } },
+      cache: { tier: 'byok_live', api_calls: 2, rpc: { retries: 0 } },
+    }),
+  });
+  keyInput.value = 'placeholder-valid-key-format-12345';
+  await submit(runForm);
+  assert.equal(fetchCalls.length, 4);
+  assert.equal(runForm.hidden, true);
+  assert.match(output.textContent, /PASS — real AG2 canary; 2 tracks, 2 RPCs/);
+
+  // Second run attempt is ignored
+  keyInput.value = 'placeholder-valid-key-format-12345';
+  await submit(runForm);
+  assert.equal(fetchCalls.length, 4);
+
+  // pagehide clears inputs and aborts lifecycle controller
+  codeInput.value = 'leftover';
+  keyInput.value = 'leftover';
+  for (const fn of windowListeners.get('pagehide') || []) fn();
+  assert.equal(codeInput.value, '');
+  assert.equal(keyInput.value, '');
+});

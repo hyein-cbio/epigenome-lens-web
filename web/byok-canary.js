@@ -6,6 +6,7 @@ const keyInput = document.getElementById('key');
 const output = document.getElementById('result');
 const lifecycle = new AbortController();
 let code = '';
+let checking = false;
 let attempted = false;
 
 window.addEventListener('pagehide', () => {
@@ -30,17 +31,19 @@ async function request(operation, access, key) {
       'cloudflare_challenge','origin_unavailable','cache_policy','deadline']);
     throw Error('HTTP ' + r.status + (diagnostics.has(data?.reason) ? ' — ' + data.reason : ''));
   }
-  if (!r.headers.get('Cache-Control')?.includes('no-store')) throw Error('Response lacked no-store');
+  const hasNoStore = (r.headers.get('Cache-Control') || '').split(',').some(v => v.trim().toLowerCase() === 'no-store');
+  if (!hasNoStore) throw Error('Response lacked no-store');
   return data;
 }
 
 ready.addEventListener('submit', async (event) => {
   event.preventDefault();
-  if (code || attempted) return;
+  if (code || checking || attempted) return;
   const candidate = codeInput.value;
   codeInput.value = '';
   if (!/^[a-f0-9]{64}$/.test(candidate)) { output.textContent = 'Use the temporary canary access code, not an API key.'; return; }
   const button = ready.querySelector('button');
+  checking = true;
   button.disabled = true;
   output.textContent = 'Checking readiness without sending an AlphaGenome key…';
   try {
@@ -57,6 +60,7 @@ ready.addEventListener('submit', async (event) => {
   } catch (error) {
     output.textContent = 'NOT READY — ' + error.message;
   } finally {
+    checking = false;
     button.disabled = false;
   }
 });

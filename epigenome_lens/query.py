@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from bisect import bisect_left
 import json
 import os
 from pathlib import Path
@@ -135,6 +136,7 @@ class QueryEngine:
         # Tier-1 pre-collected cohort index
         self.by_key: dict[str, dict] = {}
         self.by_rsid: dict[str, list[dict]] = {}
+        self._sorted_rsids: list[str] = []
         self.by_gene: dict[str, list[dict]] = {}
         self.by_locus: dict[tuple[str, int], list[dict]] = {}
         self.cohort_scores: dict[str, dict] = {}
@@ -183,6 +185,7 @@ class QueryEngine:
                 for model in ("ag2", "ag1")
             }
 
+        self._sorted_rsids = sorted(self.by_rsid)
         self.gene_index = sorted(
             [
                 {
@@ -200,18 +203,22 @@ class QueryEngine:
         if not VARIANT_KEY.fullmatch(key):
             return None
         path = self.variants_cache_dir / key / RESULT_FILENAME
-        if self.variants_cache_dir.is_symlink() or path.parent.is_symlink() or path.is_symlink() or not path.is_file():
+        if (self.variants_cache_dir.parent.is_symlink() or self.variants_cache_dir.is_symlink()
+                or path.parent.is_symlink() or path.is_symlink() or not path.is_file()):
             return None
         try:
             with path.open(encoding="utf-8") as handle:
                 if is_expired(os.fstat(handle.fileno())):
                     return None
                 cached = json.load(handle)
-        except FileNotFoundError:
-            # The maintenance process may remove the entry between stat and open.
+        except (FileNotFoundError, OSError, ValueError):
+            # The maintenance process may remove the entry between stat and open,
+            # or an incomplete/corrupt cache file may be unreadable.
             return None
-        cache = cached.get("cache", {})
-        if cache.get("cache_schema_version") != DERIVED_CACHE_VERSION:
+        if not isinstance(cached, dict):
+            return None
+        cache = cached.get("cache")
+        if not isinstance(cache, dict) or cache.get("cache_schema_version") != DERIVED_CACHE_VERSION:
             return None
         if "rpc" in cache:
             cache.setdefault("origin_rpc", cache["rpc"])
@@ -219,6 +226,9 @@ class QueryEngine:
         return cached
 
     def list_server_cache(self) -> list[dict]:
+        if (self.variants_cache_dir.parent.is_symlink() or self.variants_cache_dir.is_symlink()
+                or not self.variants_cache_dir.is_dir()):
+            return []
         items = []
         for path in self.variants_cache_dir.glob(f"*/{RESULT_FILENAME}"):
             try:
@@ -300,16 +310,18 @@ class QueryEngine:
         upper = raw.upper()
         variants = []
         if upper.startswith("RS"):
-            for rsid, recs in self.by_rsid.items():
-                if rsid.startswith(upper):
-                    for r in recs:
-                        variants.append({
-                            "key": r["key"], "rsid": r["rsid"], "genes": r["genes"],
-                            "chrom": r["chrom"], "pos": r["pos"], "ref": r["ref"], "alt": r["alt"],
-                            "discordant": r["threshold_discordant"], "tier": "cohort_cache",
-                        })
-                        if len(variants) >= 10:
-                            break
+            idx = bisect_left(self._sorted_rsids, upper)
+            for rsid in self._sorted_rsids[idx:]:
+                if not rsid.startswith(upper):
+                    break
+                for r in self.by_rsid[rsid]:
+                    variants.append({
+                        "key": r["key"], "rsid": r["rsid"], "genes": r["genes"],
+                        "chrom": r["chrom"], "pos": r["pos"], "ref": r["ref"], "alt": r["alt"],
+                        "discordant": r["threshold_discordant"], "tier": "cohort_cache",
+                    })
+                    if len(variants) >= 10:
+                        break
                 if len(variants) >= 10:
                     break
             return {"genes": [], "variants": variants, "locus": None}
@@ -389,9 +401,9 @@ class QueryEngine:
 
         if not all(isinstance(v, str) for v in (chrom, ref, alt)) or pos is None:
             raise ValueError("Provide a query or chrom, pos, ref and alt.")
-        chrom = chrom if chrom.startswith("chr") else f"chr{chrom}"
-        chrom = f"chr{chrom[3:].upper()}"
-        ref, alt = ref.upper(), alt.upper()
+        chrom = chrom.strip()
+        chrom = f"chr{chrom[3:].upper()}" if chrom[:3].lower() == "chr" else f"chr{chrom.upper()}"
+        ref, alt = ref.strip().upper(), alt.strip().upper()
         if type(pos) is not int and not (isinstance(pos, str) and pos.isascii() and pos.isdigit()):
             raise ValueError("pos must be an integer")
         pos = int(pos)

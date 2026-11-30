@@ -180,3 +180,152 @@ test('key echo, redirects and unexpected results fail closed; rate-limit does no
   assert.equal(r.status, 429); assert.equal(r.headers.get('Retry-After'), '44');
   assert.equal((await r.text()).includes(KEY), false);
 });
+
+test('canary scope refuses non-K562 condition at Vercel without forwarding', async () => {
+  const noFetch = () => assert.fail('must not forward');
+  const handler = makeHandler('live', ENV, noFetch);
+  const res = await handler(outgoing({ body: { ...DATA, condition: 'EFO:0001187' } }));
+  assert.equal(res.status, 400);
+});
+
+test('networkGroup normalizes IPv4, compressed/full/uppercase IPv6, IPv4-mapped IPv6, and rejects invalid inputs', () => {
+  assert.equal(networkGroup('192.0.2.42'), '192.0.2.42');
+  assert.equal(networkGroup('::1'), '0:0:0:0::/64');
+  assert.equal(networkGroup('::'), '0:0:0:0::/64');
+  assert.equal(networkGroup('2001:DB8::5'), '2001:db8:0:0::/64');
+  assert.equal(networkGroup('2001:db8:0:1:2:3:4:5'), '2001:db8:0:1::/64');
+  assert.equal(networkGroup('::FFFF:192.0.2.1'), '192.0.2.1');
+  assert.equal(networkGroup('fe80::1%eth0'), '');
+  assert.equal(networkGroup('not-an-ip'), '');
+  assert.equal(networkGroup(''), '');
+  assert.equal(networkGroup(null), '');
+  assert.equal(networkGroup(undefined), '');
+});
+
+test('method, query string, oversized body, and unknown handler validation fail closed before forwarding', async () => {
+  assert.throws(() => makeHandler('unknown', ENV), /Unknown BYOK handler/);
+  const noFetch = () => assert.fail('must not forward');
+  const statusHandler = makeHandler('status', ENV, noFetch);
+  const liveHandler = makeHandler('live', ENV, noFetch);
+
+  assert.equal((await statusHandler(new Request(PUBLIC + '/api/byok/status', { method: 'POST' }))).status, 405);
+  assert.equal((await liveHandler(new Request(PUBLIC + '/api/byok/live', { method: 'GET' }))).status, 405);
+  assert.equal((await statusHandler(new Request(PUBLIC + '/api/byok/status?foo=1'))).status, 400);
+  assert.equal((await liveHandler(outgoing({ url: PUBLIC + '/api/byok/live?foo=1' }))).status, 400);
+  assert.equal((await statusHandler(new Request(PUBLIC + '/api/byok/status', { headers: { 'X-AlphaGenome-Key': KEY } }))).status, 400);
+
+  // Oversized POST body (> 1024 bytes) rejected before reaching origin
+  const hugeBody = JSON.stringify({ ...DATA, chrom: 'chr7' }) + ' '.repeat(1100);
+  const hugeReq = new Request(PUBLIC + '/api/byok/live', {
+    method: 'POST',
+    body: hugeBody,
+    headers: {
+      Origin: PUBLIC, 'Content-Type': 'application/json',
+      'x-vercel-forwarded-for': '192.0.2.1', 'X-AlphaGenome-Key': KEY, 'X-Lens-Canary-Access': CANARY_CODE,
+    },
+  });
+  assert.equal((await liveHandler(hugeReq)).status, 400);
+
+  // Invalid content-type and invalid variant coordinates
+  const badCt = new Request(PUBLIC + '/api/byok/live', {
+    method: 'POST',
+    body: JSON.stringify(DATA),
+    headers: {
+      Origin: PUBLIC, 'Content-Type': 'text/plain',
+      'x-vercel-forwarded-for': '192.0.2.1', 'X-AlphaGenome-Key': KEY, 'X-Lens-Canary-Access': CANARY_CODE,
+    },
+  });
+  assert.equal((await liveHandler(badCt)).status, 400);
+  for (const badVariant of [
+    { ...DATA, chrom: 'chrM' },
+    { ...DATA, pos: 0 },
+    { ...DATA, pos: 250000001 },
+    { ...DATA, ref: 'G', alt: 'G' },
+    { ...DATA, condition: 'UBERON:0002107' },
+  ]) {
+    const pubEnv = { ...ENV, BYOK_PUBLIC_ENABLED: '1' };
+    const pubHandler = makeHandler('live', pubEnv, noFetch);
+    const req = new Request(PUBLIC + '/api/byok/live', {
+      method: 'POST',
+      body: JSON.stringify(badVariant),
+      headers: { Origin: PUBLIC, 'Content-Type': 'application/json', 'x-vercel-forwarded-for': '192.0.2.1', 'X-AlphaGenome-Key': KEY },
+    });
+    assert.equal((await pubHandler(req)).status, 400);
+  }
+});
+
+test('preflight reports specific diagnostic reasons for challenge, signature, auth, cache policy, config, and deadline', async () => {
+  const preflightReq = () => new Request(PUBLIC + '/api/byok/status?preflight=1', {
+    headers: { 'X-Lens-Canary-Access': CANARY_CODE },
+  });
+
+  const badCfg = await makeHandler('status', { ...ENV, BYOK_CANARY_CODE_SHA256: 'short' }, () => assert.fail())(preflightReq());
+  assert.equal(badCfg.status, 503);
+  assert.equal((await badCfg.json()).reason, 'configuration');
+
+  const cases = [
+    [new Response('', { status: 403, headers: { 'cf-mitigated': 'challenge' } }), 502, 'cloudflare_challenge'],
+    [reply({}, 403), 502, 'origin_signature'],
+    [new Response('', { status: 302, headers: { Location: 'https://login.cloudflareaccess.com' } }), 502, 'service_auth'],
+    [new Response('', { status: 401 }), 502, 'service_auth'],
+    [Response.json(READY, { status: 200, headers: { 'X-Lens-Byok-Origin': 'signed-live-v1' } }), 502, 'cache_policy'],
+    [reply(READY, 200, { 'CF-Cache-Status': 'HIT' }), 502, 'cache_policy'],
+    [reply({ ...READY, live_mode: 'invalid' }, 200), 502, 'origin_unavailable'],
+  ];
+  for (const [response, expectedStatus, expectedReason] of cases) {
+    const res = await makeHandler('status', ENV, async () => response)(preflightReq());
+    assert.equal(res.status, expectedStatus, expectedReason);
+    assert.equal((await res.json()).reason, expectedReason);
+  }
+
+  // Abort/timeout yields 504 deadline
+  const abortController = new AbortController();
+  abortController.abort();
+  const abortedReq = new Request(PUBLIC + '/api/byok/status?preflight=1', {
+    headers: { 'X-Lens-Canary-Access': CANARY_CODE },
+    signal: abortController.signal,
+  });
+  const timedOut = await makeHandler('status', ENV, async (_u, opts) => {
+    assert.equal(opts.signal.aborted, true);
+    throw new DOMException('aborted', 'AbortError');
+  })(abortedReq);
+  assert.equal(timedOut.status, 504);
+  assert.equal((await timedOut.json()).reason, 'deadline');
+});
+
+test('live upstream status codes, Retry-After clamping, legacy cache hits, and secret echo protection', async () => {
+  // Passthrough error statuses sanitize body
+  for (const code of [400, 401, 503, 504]) {
+    const res = await makeHandler('live', ENV, async () => reply({ leak: KEY }, code))(outgoing());
+    assert.equal(res.status, code);
+    assert.equal((await res.text()).includes(KEY), false);
+  }
+  // Unknown 5xx maps to 502
+  const res500 = await makeHandler('live', ENV, async () => reply({ leak: KEY }, 500))(outgoing());
+  assert.equal(res500.status, 502);
+
+  // Out-of-range or non-integer Retry-After clamped to 1
+  for (const rawRetry of ['0', '61', '999', 'abc', '-5']) {
+    const res = await makeHandler('live', ENV, async () => reply({}, 429, { 'Retry-After': rawRetry }))(outgoing());
+    assert.equal(res.status, 429);
+    assert.equal(res.headers.get('Retry-After'), '1');
+  }
+
+  // Legacy K562 cache hit omitting variant.condition is accepted
+  const legacyHit = {
+    status: 'ok',
+    variant: { chrom: 'chr7', pos: 117587806, ref: 'G', alt: 'C' },
+    ag2: { tracks_bundle: { tracks: [{ id: 't1' }] } },
+    cache: { cache_hit: true, tier: 'server_cache', api_calls: 0 },
+  };
+  const okHit = await makeHandler('live', ENV, async () => reply(legacyHit))(outgoing());
+  assert.equal(okHit.status, 200);
+  assert.deepEqual(await okHit.json(), legacyHit);
+
+  // Echoing internal gateway secrets (signing key, CF client secret, network key) fails closed
+  for (const leaked of [ENV.BYOK_LIVE_CF_CLIENT_SECRET, ENV.BYOK_LIVE_SIGNING_KEY, ENV.BYOK_LIVE_NETWORK_KEY, CANARY_CODE]) {
+    const res = await makeHandler('live', ENV, async () => reply({ ...RESULT, leaked }))(outgoing());
+    assert.equal(res.status, 502);
+    assert.equal((await res.text()).includes(leaked), false);
+  }
+});

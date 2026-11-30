@@ -203,3 +203,53 @@ class QueryServerTest(unittest.TestCase):
         for path in ("/", "/api/queue"):
             with self.subTest(path=path):
                 self.assertEqual(request(self.base, "GET", path)[0], 404)
+
+    def test_case_insensitive_chrom_gene_matches_and_strict_body_validation(self):
+        # Case-insensitive structured chrom (CHR1, Chr1, 1) resolves identically to chr1
+        for chrom in ("CHR1", "Chr1", "1"):
+            with self.subTest(chrom=chrom):
+                res = assert_json(self, post_json(self.base, "/api/query", {
+                    "chrom": chrom, "pos": 9001, "ref": "a", "alt": "c", "allow_live": False,
+                }))
+                self.assertEqual(res["status"], "ok")
+                self.assertEqual(res["cache"]["tier"], "server_cache")
+
+        # Gene lookup and suggestions
+        gene_res = assert_json(self, self.query("example"))
+        self.assertEqual(gene_res["status"], "gene_matches")
+        self.assertEqual(gene_res["gene"], "EXAMPLE")
+        self.assertEqual(len(gene_res["variants"]), 2)
+        gene_suggest = assert_json(self, request(self.base, "GET", "/api/suggest?q=EXAM"))
+        self.assertEqual([g["gene"] for g in gene_suggest["genes"]], ["EXAMPLE"])
+        empty_suggest = assert_json(self, request(self.base, "GET", "/api/suggest?q="))
+        self.assertEqual(empty_suggest, {"genes": [], "variants": [], "locus": None})
+
+        # Non-boolean allow_live, boolean pos, ref == alt, out-of-bounds pos, unknown query -> 400
+        for payload in (
+            {"query": "chr1:9001 A>C", "allow_live": "false"},
+            {"chrom": "chr1", "pos": True, "ref": "A", "alt": "C"},
+            {"chrom": "chr1", "pos": 9001, "ref": "A", "alt": "A"},
+            {"chrom": "chr1", "pos": 999_999_999, "ref": "A", "alt": "C"},
+            {"query": "not_a_valid_query_token"},
+        ):
+            with self.subTest(payload=payload):
+                assert_json(self, post_json(self.base, "/api/query", payload), expected=400)
+
+        # Oversized body (> 65536 bytes) -> 413
+        huge = b'{"query":"' + b"A" * 66_000 + b'"}'
+        assert_json(self, request(self.base, "POST", "/api/query", body=huge,
+                                  headers={"Content-Type": "application/json"}), expected=413)
+
+    def test_snv_and_locus_text_parsers(self):
+        from epigenome_lens.query import normalize_condition, parse_locus_text, parse_snv_text
+
+        self.assertEqual(parse_snv_text("GRCh38 chr1:1,000 a→c"), {"chrom": "chr1", "pos": 1000, "ref": "A", "alt": "C"})
+        self.assertEqual(parse_snv_text("x-500-g-t"), {"chrom": "chrX", "pos": 500, "ref": "G", "alt": "T"})
+        self.assertIsNone(parse_snv_text("chr1:100 A>A"))
+        self.assertIsNone(parse_snv_text("chr99:100 A>C"))
+        self.assertEqual(parse_locus_text("GRCh38 chrY:1,234"), {"chrom": "chrY", "pos": 1234})
+        self.assertIsNone(parse_locus_text("chrM:100"))
+        self.assertEqual(normalize_condition("hepg2"), "EFO:0001187")
+        self.assertEqual(normalize_condition(""), K562)
+        with self.assertRaises(ValueError):
+            normalize_condition("not a curie")

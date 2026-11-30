@@ -21,6 +21,7 @@ let trackZoom = '16384'; // '16384' | '4096' | '1024' | 'fine'
 let hoverBinFrac = null;
 let hoveredTrackIdx = -1;
 let suggestTimer = null;
+let suggestToken = 0;
 let spotlightTrackId = null;
 let missingTrackNotice = null;
 let activePollTimer = null;
@@ -480,8 +481,9 @@ function focusKeyEditor() {
 /* ── API Helpers ──────────────────────────────────────────────────── */
 async function apiGet(path) {
   const res = await fetch(path);
-  const json = await res.json();
-  if (!res.ok) throw new Error(json.message || `HTTP ${res.status}`);
+  const json = await res.json().catch(() => null);
+  if (!res.ok) throw new Error((json && json.message) || `HTTP ${res.status}`);
+  if (json === null) throw new Error(`Invalid JSON response (HTTP ${res.status})`);
   return json;
 }
 
@@ -493,11 +495,29 @@ function responseContainsKey(value, apiKey) {
   const pending = [value];
   while (pending.length) {
     const item = pending.pop();
-    if (typeof item === 'string' && item.includes(apiKey)) return true;
+    if (typeof item === 'string') {
+      if (item.includes(apiKey)) return true;
+      continue;
+    }
     if (!item || typeof item !== 'object') continue;
+    if (Array.isArray(item)) {
+      for (let i = 0; i < item.length; i += 1) {
+        const entry = item[i];
+        if (typeof entry === 'string') {
+          if (entry.includes(apiKey)) return true;
+        } else if (entry && typeof entry === 'object') {
+          pending.push(entry);
+        }
+      }
+      continue;
+    }
     for (const [name, field] of Object.entries(item)) {
       if (name.includes(apiKey)) return true;
-      pending.push(field);
+      if (typeof field === 'string') {
+        if (field.includes(apiKey)) return true;
+      } else if (field && typeof field === 'object') {
+        pending.push(field);
+      }
     }
   }
   return false;
@@ -545,13 +565,14 @@ async function apiPost(path, body, { apiKey } = {}) {
     }
   }
   const res = await fetch(path, options);
-  const json = await res.json();
+  const json = await res.json().catch(() => null);
   if (!res.ok) {
-    const err = new Error(json.message || `HTTP ${res.status}`);
+    const err = new Error((json && json.message) || `HTTP ${res.status}`);
     err.status = res.status;
     err.payload = json;
     throw err;
   }
+  if (json === null) throw new Error(`Invalid JSON response (HTTP ${res.status})`);
   return json;
 }
 
@@ -689,6 +710,9 @@ function renderExamples() {
 
 /* ── Autocomplete & Instant GRCh38 Locus Resolver ─────────────────── */
 function hideSuggest() {
+  suggestToken += 1;
+  clearTimeout(suggestTimer);
+  suggestTimer = null;
   const box = byId('suggest-box');
   box.hidden = true;
   box.replaceChildren();
@@ -700,8 +724,10 @@ async function fetchSuggestions(raw) {
     hideSuggest();
     return;
   }
+  const token = ++suggestToken;
   try {
     const res = await apiGet(`/api/suggest?q=${encodeURIComponent(q)}`);
+    if (token !== suggestToken) return;
     const box = byId('suggest-box');
     box.replaceChildren();
 
@@ -771,7 +797,7 @@ async function fetchSuggestions(raw) {
 
     hideSuggest();
   } catch {
-    hideSuggest();
+    if (token === suggestToken) hideSuggest();
   }
 }
 
@@ -1412,7 +1438,8 @@ function renderFocusedEvidenceBar() {
     dismissBtn.addEventListener('click', () => {
       missingTrackNotice = null;
       const v = currentPayload.variant;
-      updateUrl({ chrom: v.chrom, pos: v.pos, ref: v.ref, alt: v.alt }, { replace: true });
+      const cond = v.condition || activeCondition || DEFAULT_CONDITION;
+      updateUrl({ chrom: v.chrom, pos: v.pos, ref: v.ref, alt: v.alt, condition: cond !== DEFAULT_CONDITION ? cond : null }, { replace: true });
       renderFocusedEvidenceBar();
     });
     bar.append(msg, dismissBtn);
@@ -1949,12 +1976,15 @@ function drawTracksCanvas() {
   const rightPad = 18;
   const plotW = width - labelW - rightPad;
 
-  const cLine = cssVar('--line');
-  const cMuted = cssVar('--muted');
-  const cInk = cssVar('--ink');
-  const cAg2 = cssVar('--ag2');
-  const cPos = cssVar('--pos');
-  const cHot = cssVar('--accent-hot');
+  const rootStyle = getComputedStyle(document.documentElement);
+  const readVar = (name) => rootStyle.getPropertyValue(name).trim();
+  const cLine = readVar('--line');
+  const cMuted = readVar('--muted');
+  const cInk = readVar('--ink');
+  const cAg2 = readVar('--ag2');
+  const cAg2Soft = readVar('--ag2-soft');
+  const cPos = readVar('--pos');
+  const cHot = readVar('--accent-hot');
 
   if (!tracks.length) {
     ctx.fillStyle = cMuted;
@@ -2005,7 +2035,7 @@ function drawTracksCanvas() {
   const vbRight = Math.min(1, (tb.variant_bin.end - winStart) / (winEnd - winStart));
   if (vbRight > vbLeft) {
     ctx.save();
-    ctx.fillStyle = cssVar('--ag2-soft');
+    ctx.fillStyle = cAg2Soft;
     ctx.globalAlpha = 0.65;
     ctx.fillRect(labelW + vbLeft * plotW, headerH, Math.max(3, (vbRight - vbLeft) * plotW), totalH - headerH - footerH);
     ctx.restore();
@@ -2041,15 +2071,11 @@ function drawTracksCanvas() {
     ctx.font = '600 9.5px "SF Mono", ui-monospace, Menlo, monospace';
     ctx.fillText(deltaStr, 12, yTop + 40);
 
-    // Slice visible arrays
-    const refSlice = tr.ref.slice(i0, i1);
-    const altSlice = tr.alt.slice(i0, i1);
-    const delSlice = tr.delta.slice(i0, i1);
-
+    const sliceLen = Math.max(0, i1 - i0);
     if (trackMode === 'delta') {
       let maxAbs = 1e-4;
-      for (let j = 0; j < delSlice.length; j += 1) {
-        const a = Math.abs(delSlice[j]);
+      for (let j = 0; j < sliceLen; j += 1) {
+        const a = Math.abs(tr.delta[i0 + j]);
         if (a > maxAbs) maxAbs = a;
       }
       const midY = yTop + rowH / 2;
@@ -2060,8 +2086,8 @@ function drawTracksCanvas() {
       ctx.stroke();
 
       const barW = Math.max(1.5, plotW / visN);
-      for (let j = 0; j < delSlice.length; j += 1) {
-        const val = delSlice[j];
+      for (let j = 0; j < sliceLen; j += 1) {
+        const val = tr.delta[i0 + j];
         const h = (val / maxAbs) * (plotH / 2);
         const x = labelW + (j / visN) * plotW;
         ctx.fillStyle = val >= 0 ? cPos : cHot;
@@ -2077,18 +2103,19 @@ function drawTracksCanvas() {
       ctx.fillText(`±${formatCompact(maxAbs, false)}`, labelW + plotW - 2, yTop + 4);
     } else {
       let maxVal = 1e-4;
-      for (let j = 0; j < refSlice.length; j += 1) {
-        if (refSlice[j] > maxVal) maxVal = refSlice[j];
-        if (altSlice[j] > maxVal) maxVal = altSlice[j];
+      for (let j = 0; j < sliceLen; j += 1) {
+        if (tr.ref[i0 + j] > maxVal) maxVal = tr.ref[i0 + j];
+        if (tr.alt[i0 + j] > maxVal) maxVal = tr.alt[i0 + j];
       }
       const baseY = yBot - padY;
 
       function drawArea(arr, strokeCol, fillCol, alpha) {
+        if (!sliceLen) return;
         ctx.save();
         ctx.beginPath();
-        for (let j = 0; j < arr.length; j += 1) {
+        for (let j = 0; j < sliceLen; j += 1) {
           const x = labelW + ((j + 0.5) / visN) * plotW;
-          const y = baseY - (arr[j] / maxVal) * plotH;
+          const y = baseY - (arr[i0 + j] / maxVal) * plotH;
           if (j === 0) ctx.moveTo(x, y);
           else ctx.lineTo(x, y);
         }
@@ -2096,7 +2123,7 @@ function drawTracksCanvas() {
         ctx.lineWidth = 1.6;
         ctx.stroke();
         if (fillCol) {
-          ctx.lineTo(labelW + ((arr.length - 0.5) / visN) * plotW, baseY);
+          ctx.lineTo(labelW + ((sliceLen - 0.5) / visN) * plotW, baseY);
           ctx.lineTo(labelW + (0.5 / visN) * plotW, baseY);
           ctx.closePath();
           ctx.globalAlpha = alpha;
@@ -2107,12 +2134,12 @@ function drawTracksCanvas() {
       }
 
       if (trackMode === 'ref') {
-        drawArea(refSlice, cMuted, cMuted, 0.16);
+        drawArea(tr.ref, cMuted, cMuted, 0.16);
       } else if (trackMode === 'alt') {
-        drawArea(altSlice, cAg2, cAg2, 0.18);
+        drawArea(tr.alt, cAg2, cAg2, 0.18);
       } else {
-        drawArea(refSlice, cMuted, cMuted, 0.12);
-        drawArea(altSlice, cAg2, cAg2, 0.16);
+        drawArea(tr.ref, cMuted, cMuted, 0.12);
+        drawArea(tr.alt, cAg2, cAg2, 0.16);
       }
 
       ctx.fillStyle = cMuted;
@@ -2485,31 +2512,38 @@ function bindEvents() {
   });
 
   // Track canvas pointer hover
+  const DEFAULT_HOVER_READOUT = 'Hover tracks to inspect coordinates and values · Shaded 200 bp bin';
+  const clearTrackHover = () => {
+    if (hoverBinFrac !== null) {
+      hoverBinFrac = null;
+      hoveredTrackIdx = -1;
+      const readout = byId('track-hover-readout');
+      if (readout) readout.textContent = DEFAULT_HOVER_READOUT;
+      drawTracksCanvas();
+    }
+  };
   const tCanvas = byId('tracks-canvas');
   tCanvas.addEventListener('mousemove', (e) => {
+    if (!currentPayload) return;
+    const tracks = visibleTracks();
+    if (!tracks.length) return;
     const rect = tCanvas.getBoundingClientRect();
     const labelW = 132;
     const rightPad = 18;
     const plotW = rect.width - labelW - rightPad;
     const mx = e.clientX - rect.left;
     const my = e.clientY - rect.top;
-    if (mx >= labelW && mx <= labelW + plotW && my >= 26) {
+    if (plotW > 0 && mx >= labelW && mx <= labelW + plotW && my >= 26) {
       hoverBinFrac = (mx - labelW) / plotW;
-      const isFine = trackZoom === 'fine';
-      const rowH = isFine ? 140 : (visibleTracks().length === 1 ? 132 : 66);
+      const isFine = Boolean(trackZoom === 'fine' && currentPayload.ag2?.tracks_bundle?.fine_atac);
+      const rowH = isFine ? 140 : (tracks.length === 1 ? 132 : 66);
       hoveredTrackIdx = Math.floor((my - 26) / rowH);
       drawTracksCanvas();
-    } else if (hoverBinFrac !== null) {
-      hoverBinFrac = null;
-      drawTracksCanvas();
+    } else {
+      clearTrackHover();
     }
   });
-  tCanvas.addEventListener('mouseleave', () => {
-    if (hoverBinFrac !== null) {
-      hoverBinFrac = null;
-      drawTracksCanvas();
-    }
-  });
+  tCanvas.addEventListener('mouseleave', clearTrackHover);
 
   if (typeof ResizeObserver !== 'undefined') {
     const ro = new ResizeObserver(() => {

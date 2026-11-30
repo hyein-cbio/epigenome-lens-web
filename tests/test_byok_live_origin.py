@@ -1,6 +1,7 @@
 """Signed release boundary; provider is a function stub, never Google's API."""
 from contextlib import contextmanager
 from http.client import HTTPConnection, RemoteDisconnected
+import importlib.util
 import json
 from pathlib import Path
 import sys
@@ -10,8 +11,10 @@ import unittest
 from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'deploy'))
-from byok_live_origin import CanaryReceipt, Replay, lease_armed, make_release, public_gate_armed, read_live_conditions, sign
-from epigenome_lens.query_server import make_http_server
+_HAS_DEPS = importlib.util.find_spec('epigenome_lens') is not None and importlib.util.find_spec('numpy') is not None
+if _HAS_DEPS:
+    from byok_live_origin import CanaryReceipt, Replay, lease_armed, make_release, public_gate_armed, read_live_conditions, sign
+    from epigenome_lens.query_server import make_http_server
 
 SECRET = b'de' * 32
 KEY = 'placeholder-request-key-unit-test'
@@ -64,6 +67,7 @@ def worker(handler):
             thread.join(timeout=3)
 
 
+@unittest.skipUnless(_HAS_DEPS, 'local backend and NumPy are required; see tests/README.md')
 class OriginTest(unittest.TestCase):
     def test_lease_is_bounded_disarmed_by_default_and_reuses_global_stop(self):
         with TemporaryDirectory() as root:
@@ -217,6 +221,84 @@ class OriginTest(unittest.TestCase):
             with self.assertRaises(RemoteDisconnected):
                 req('POST','/api/query',signed('POST','/api/query',body=BODY,key=KEY),BODY)
             self.assertFalse(req(headers=signed())[1]['live_available'])
+
+    def test_keep_alive_does_not_leak_retry_after_or_timeout_across_requests(self):
+        engine = Engine()
+        handler = make_release(engine, lambda *a, **k: {'status': 'ok'}, SECRET, lambda: True, wall=lambda: int(TIME))
+        with make_http_server('127.0.0.1', 0, handler) as server:
+            thread = Thread(target=server.serve_forever, kwargs={'poll_interval': .01}, daemon=True)
+            thread.start()
+            try:
+                conn = HTTPConnection(*server.server_address, timeout=3)
+                try:
+                    # Exhaust per-network limit (3 requests) then trigger 429 with Retry-After
+                    for expected_status in (200, 200, 200, 429):
+                        headers = {**signed('POST', '/api/query', body=BODY, key=KEY), 'Connection': 'keep-alive'}
+                        conn.request('POST', '/api/query', body=BODY, headers=headers)
+                        with conn.getresponse() as res:
+                            res.read()
+                            self.assertEqual(res.status, expected_status)
+                            if expected_status == 429:
+                                self.assertIsNotNone(res.getheader('Retry-After'))
+                    # Subsequent GET /api/status on the SAME keep-alive connection must NOT carry Retry-After
+                    headers = {**signed('GET', '/api/status'), 'Connection': 'keep-alive'}
+                    conn.request('GET', '/api/status', headers=headers)
+                    with conn.getresponse() as res:
+                        res.read()
+                        self.assertEqual(res.status, 200)
+                        self.assertIsNone(res.getheader('Retry-After'))
+                finally:
+                    conn.close()
+            finally:
+                server.shutdown()
+                thread.join(timeout=3)
+
+    def test_canary_scope_without_receipt_still_rejects_non_k562_condition(self):
+        k562, hepg2 = 'EFO:0002067', 'EFO:0001187'
+        engine = Engine()
+        with worker(make_release(engine, lambda *a, **k: self.fail('no RPC'), SECRET, lambda: True,
+                                 public_armed=lambda: True, live_conditions=(k562, hepg2), wall=lambda: int(TIME))) as req:
+            body = BODY.replace(k562.encode(), hepg2.encode())
+            h = signed('POST', '/api/query', body=body, key=KEY, scope='canary')
+            self.assertEqual(req('POST', '/api/query', h, body)[0], 400)
+            self.assertEqual(engine.lookups, 0)
+
+    def test_replay_expiry_capacity_and_edge_rejections(self):
+        now = [0.0]
+        replay = Replay(clock=lambda: now[0], capacity=2)
+        self.assertTrue(replay.accept('a' * 32))
+        self.assertFalse(replay.accept('a' * 32))
+        self.assertTrue(replay.accept('b' * 32))
+        self.assertFalse(replay.accept('c' * 32))  # capacity reached
+        now[0] = 62.0  # past 2 * SKEW + 1
+        self.assertTrue(replay.accept('c' * 32))
+
+        with TemporaryDirectory() as root:
+            target = Path(root) / 'target'
+            target.write_text('EFO:0002067\n')
+            link = Path(root) / 'LIVE_CONDITIONS'
+            link.symlink_to(target)
+            with self.assertRaises(ValueError):
+                read_live_conditions(link)
+            receipt_link = Path(root) / 'spent'
+            receipt_link.symlink_to(target)
+            receipt = CanaryReceipt(receipt_link)
+            self.assertFalse(receipt.available())
+            self.assertFalse(receipt.claim())
+
+        engine = Engine()
+        with worker(make_release(engine, lambda *a, **k: self.fail('no RPC'), SECRET, lambda: True, wall=lambda: int(TIME))) as req:
+            # Unknown route -> 404
+            self.assertEqual(req('GET', '/api/other', headers=signed())[0], 404)
+            # Synthetic key in signed header -> 403
+            synth_key = 'synthetic-byok-not-allowed-here'
+            self.assertEqual(req('POST', '/api/query', signed('POST', '/api/query', body=BODY, key=synth_key), BODY)[0], 403)
+            # Oversized body (> 1024 bytes) -> 400
+            big = b' ' * 1025
+            self.assertEqual(req('POST', '/api/query', signed('POST', '/api/query', body=big, key=KEY), big)[0], 400)
+            # Invalid JSON with valid signature -> 400
+            bad_json = b'{bad'
+            self.assertEqual(req('POST', '/api/query', signed('POST', '/api/query', body=bad_json, key=KEY), bad_json)[0], 400)
 
 
 if __name__ == '__main__':

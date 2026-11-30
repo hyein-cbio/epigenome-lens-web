@@ -279,7 +279,10 @@ def make_handler(engine: QueryEngine, *, byok_mock: Callable[[dict, str], dict] 
                 if parsed.path != "/api/query":
                     self.send_error(HTTPStatus.NOT_FOUND)
                     return
-                length = int(self.headers.get("Content-Length", "0"))
+                lengths = self.headers.get_all("Content-Length", [])
+                if len(lengths) > 1:
+                    raise ValueError("Duplicate Content-Length header")
+                length = int(lengths[0]) if lengths else 0
                 if length < 0:
                     raise ValueError("Invalid Content-Length")
                 if length > 65_536:
@@ -287,16 +290,16 @@ def make_handler(engine: QueryEngine, *, byok_mock: Callable[[dict, str], dict] 
                 body = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
                 if not isinstance(body, dict):
                     raise ValueError("Expected a JSON object")
-                if byok_enabled:
-                    allow_live = body.get("allow_live", False)
-                    if type(allow_live) is not bool:
-                        raise ValueError("allow_live must be boolean")
-                    if allow_live and (body.get("async_mode") is not False or parsed.query
-                                       or body.keys() - (QUERY_FIELDS | {"allow_live", "async_mode"})):
-                        raise ValueError("Expected a synchronous POST with the key only in the header")
+                allow_live = body.get("allow_live", False)
+                if type(allow_live) is not bool:
+                    raise ValueError("allow_live must be boolean")
+                if byok_enabled and allow_live and (
+                        body.get("async_mode") is not False or parsed.query
+                        or body.keys() - (QUERY_FIELDS | {"allow_live", "async_mode"})):
+                    raise ValueError("Expected a synchronous POST with the key only in the header")
                 fields = {k: body[k] for k in QUERY_FIELDS if k in body}
                 # Look up the cache on every request before using any key.
-                self._send_query_result(engine.query_variant(**fields), allow_live=bool(body.get("allow_live")))
+                self._send_query_result(engine.query_variant(**fields), allow_live=allow_live)
             except ReferenceUnavailable as exc:
                 self._send_reference_unavailable(exc)
             except ValueError as exc:

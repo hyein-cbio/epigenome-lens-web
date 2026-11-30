@@ -6,6 +6,7 @@ from .artifacts import K562, provenance
 from .cohort import THRESHOLDS
 
 CORE_MARKS = ("H3K27ac", "H3K4me3", "H3K4me1", "H3K27me3", "H3K36me3", "H3K9me3", "ATAC")
+CORE_RANK = {mark: idx for idx, mark in enumerate(CORE_MARKS)}
 BIN_BP = 200
 FINE_HALF_BP = 512
 FINE_BIN_BP = 4
@@ -86,6 +87,8 @@ def _extract_tracks(raw_manifest: dict, arrays: dict, metadata: dict, pos: int, 
 
     fine_atac = None
     for kind in ("histone", "atac"):
+        if not metadata[kind]:
+            continue
         resolution = raw_manifest["alleles"]["ref"][kind]["resolution"]
         ref, alt = (np.asarray(arrays[a][kind], dtype=np.float32) for a in ("ref", "alt"))
         ref_means, alt_means = (_variant_bin_means(v, ctx_start, resolution, bin_start, bin_end) for v in (ref, alt))
@@ -109,7 +112,7 @@ def _extract_tracks(raw_manifest: dict, arrays: dict, metadata: dict, pos: int, 
                 "assay": row.get("Assay title", "ATAC-seq" if kind == "atac" else "Histone ChIP-seq"),
                 "imputation_mode": imp,
                 "endedness": ended,
-                "core": mark in CORE_MARKS,
+                "core": mark in CORE_RANK,
                 "resolution_bp": int(h_res),
                 "bin_ref": round(bin_ref, 6),
                 "bin_alt": round(bin_alt, 6),
@@ -126,7 +129,7 @@ def _extract_tracks(raw_manifest: dict, arrays: dict, metadata: dict, pos: int, 
 
     # Sort observed core tracks first, then observed others, then imputed core, then imputed others
     def sort_key(t):
-        core_rank = CORE_MARKS.index(t["mark"]) if t["mark"] in CORE_MARKS else 99
+        core_rank = CORE_RANK.get(t["mark"], 99)
         imp_rank = 0 if t["imputation_mode"] == "observed" else 1
         return (imp_rank, core_rank, t["mark"], t["endedness"])
 

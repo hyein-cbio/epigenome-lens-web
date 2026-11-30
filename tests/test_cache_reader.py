@@ -74,3 +74,55 @@ class CacheReaderTests(unittest.TestCase):
         path.write_text(json.dumps(payload))
         self.assertEqual(self.engine.query_variant(query="chr1:13 A>T", condition="HepG2")["status"], "cache_miss")
         self.assertEqual(self.engine.status_summary()["server_cached_count"], 0)
+
+    def test_corrupt_json_and_symlink_cache_fail_closed_as_miss(self):
+        key = "chr1_13_A_T"
+        path = self.cache_dir / "variants" / key / "result.v3.json"
+        path.parent.mkdir(parents=True)
+        for bad_content in ("{truncated", "[]", json.dumps({"status": "ok", "cache": "not-a-dict"})):
+            with self.subTest(bad_content=bad_content):
+                path.write_text(bad_content, encoding="utf-8")
+                self.assertEqual(self.engine.query_variant(query="chr1:13 A>T")["status"], "cache_miss")
+                self.assertEqual(self.engine.status_summary()["server_cached_count"], 0)
+
+        # Symlinked cache root is refused cleanly
+        real_root = self.cache_dir.parent / "real_cache"
+        real_file = real_root / "variants" / key / "result.v3.json"
+        real_file.parent.mkdir(parents=True)
+        real_file.write_text(json.dumps({
+            "status": "ok", "cache": {"cache_schema_version": 3},
+            "variant": {"key": key, "chrom": "chr1", "pos": 13, "ref": "A", "alt": "T"},
+            "cross_check": {"has_discrepancy": False},
+        }), encoding="utf-8")
+        sym_cache = self.cache_dir.parent / "sym_cache"
+        sym_cache.symlink_to(real_root, target_is_directory=True)
+        from epigenome_lens.query import QueryEngine
+        sym_engine = QueryEngine(cohort_path=self.engine.cohort_path, scores_path=self.engine.scores_path,
+                                 cache_dir=sym_cache, fasta_path=self.engine.fasta_path)
+        self.assertEqual(sym_engine.query_variant(query="chr1:13 A>T")["status"], "cache_miss")
+        self.assertEqual(sym_engine.list_server_cache(), [])
+
+    def test_reference_reader_handles_invalid_fai_truncation_and_cache_refresh(self):
+        from epigenome_lens.reference import read_sequence
+
+        root = self.cache_dir.parent
+        fasta = root / "custom.fa"
+        fai = root / "custom.fa.fai"
+        fasta.write_bytes(b">chr1\nACGTACGT\n")
+        fai.write_text("chr1\t8\t6\t8\t9\n", encoding="utf-8")
+        self.assertEqual(read_sequence(fasta, "chr1", 0, 4), "ACGT")
+
+        # Updating .fai size/mtime invalidates cached index immediately
+        fasta.write_bytes(b">chr1\nTTTTAAAA\n")
+        fai.write_text("chr1\t8\t6\t8\t9\nchr2\t4\t6\t4\t5\n", encoding="utf-8")
+        self.assertEqual(read_sequence(fasta, "chr1", 0, 4), "TTTT")
+
+        # Malformed .fai geometry (bases=0) raises ValueError instead of ZeroDivisionError
+        fai.write_text("chr1\t8\t6\t0\t0\n", encoding="utf-8")
+        with self.assertRaises(ValueError):
+            read_sequence(fasta, "chr1", 0, 4)
+
+        # Truncated FASTA raises ValueError
+        fai.write_text("chr1\t20\t6\t20\t21\n", encoding="utf-8")
+        with self.assertRaises(ValueError):
+            read_sequence(fasta, "chr1", 0, 20)

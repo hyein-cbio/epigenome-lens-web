@@ -5,22 +5,115 @@ const BYOK_STATUS = { live_available: true, live_mode: 'byok' };
 const ASSETS = new Map([['/', 'index.html'], ['/app.js', 'app.js'], ['/styles.css', 'styles.css']]);
 test.use({ serviceWorkers: 'block' });
 
-async function openApp(page, { status = BYOK_STATUS, protocol = 'https' } = {}) {
-  const origin = `${protocol}://epigenome-lens.test`;
+function makeTrack(id, mark, { kind = 'histone', imp = 'observed', core = true, delta = 0.25, bins = 128 } = {}) {
+  const ref = Array.from({ length: bins }, (_, i) => Number((0.4 + (i % 5) * 0.05).toFixed(4)));
+  const alt = ref.map((v) => Number((v + delta).toFixed(4)));
+  const del = ref.map(() => delta);
+  return {
+    id, kind, mark, assay: kind === 'atac' ? 'ATAC-seq' : 'Histone ChIP-seq',
+    imputation_mode: imp, endedness: 'single', core, resolution_bp: 128,
+    bin_ref: 0.5, bin_alt: 0.5 + delta, bin_delta: delta,
+    bin_rel_pct: Number(((delta / 0.5) * 100).toFixed(3)), bin_rel_ge_1pct: Math.abs(delta / 0.5) >= 0.01,
+    peak_delta: delta, peak_pos: 8192, max_signal: 1.0, ref, alt, delta: del,
+  };
+}
+
+function makeVariantPayload({
+  chrom = 'chr7', pos = 117587806, ref = 'G', alt = 'C',
+  condition = 'EFO:0002067', label = 'K562', rsid = 'rs75527207',
+  discordant = false, withFineAtac = true, tier = 'cohort_cache',
+} = {}) {
+  const tracks = [
+    makeTrack('histone:H3K27ac:observed:single:0', 'H3K27ac', { delta: 0.35 }),
+    makeTrack('histone:H3K4me3:observed:single:1', 'H3K4me3', { delta: -0.15 }),
+  ];
+  if (withFineAtac) {
+    tracks.push(makeTrack('atac:ATAC:observed:single:0', 'ATAC', { kind: 'atac', delta: 0.1 }));
+  }
+  const scores = condition === 'EFO:0002067' && !tier.startsWith('byok_') ? {
+    screen_enhancer_overlap: { ref: 0.2, alt: 0.4, delta: 0.2, ref_positive: true, alt_positive: true },
+    screen_promoter_overlap: { ref: 0.1, alt: 0.12, delta: 0.02, ref_positive: false, alt_positive: false },
+    rechip_bivalent_overlap: { ref: 0.1, alt: 0.5, delta: 0.4, ref_positive: false, alt_positive: true },
+  } : null;
+  const fineAtac = withFineAtac ? {
+    start: pos - 513, end: pos + 511, resolution_bp: 4,
+    ref: Array(256).fill(0.5), alt: Array(256).fill(0.6), delta: Array(256).fill(0.1),
+  } : null;
+  return {
+    status: 'ok',
+    variant: {
+      key: `${chrom}_${pos}_${ref}_${alt}`, chrom, pos, ref, alt, condition, condition_label: label,
+      rsid, genes: ['CFTR'],
+    },
+    condition: { curie: condition, label, mlp_applicable: Boolean(scores) },
+    sequence_context: { chrom, pos, ref, left_flank: 'ACGTACGTAC', right_flank: 'TGCATGCATG' },
+    thresholds: {
+      screen_enhancer_overlap: 0.15,
+      screen_promoter_overlap: 0.4,
+      rechip_bivalent_overlap: 0.35,
+    },
+    cache: {
+      tier, cache_hit: tier !== 'byok_live', api_calls: tier === 'byok_live' ? 2 : 0,
+      rpc: { attempts: tier === 'byok_live' ? 2 : 0, succeeded: tier === 'byok_live' ? 2 : 0, retries: 0, failed: 0, cache_hits: 0 },
+    },
+    ag2: {
+      scores,
+      tracks_bundle: {
+        context: { chrom, start: pos - 8193, end: pos + 8191 },
+        variant_bin: { start: Math.floor((pos - 1) / 200) * 200, end: Math.floor((pos - 1) / 200) * 200 + 200 },
+        bin_bp: 128, n_bins: 128, tracks, fine_atac: fineAtac,
+        provenance: { api_version: 'v2', sdk_version: '2.0.0', model_version: 'ALL_FOLDS', condition, track_policy: 'observed' },
+      },
+      top_perturbed: tracks.map(({ id, mark, kind, imputation_mode, bin_ref, bin_alt, bin_delta, bin_rel_pct, bin_rel_ge_1pct, peak_delta }) => ({
+        id, mark, kind, imputation_mode, bin_ref, bin_alt, bin_delta, bin_rel_pct, bin_rel_ge_1pct, peak_delta,
+      })),
+    },
+    cross_check: discordant ? {
+      ag1_checked: true, ag1_supported: true, has_discrepancy: true,
+      threshold_discrepancy: true, track_discrepancy: true,
+      diverging_labels: [{ label: 'rechip_bivalent_overlap' }],
+      diverging_tracks: [{ mark: 'H3K27ac' }],
+      summary: 'Discrepancy detected: 1 chromatin threshold call differs; opposite direction on H3K27ac.',
+    } : {
+      ag1_checked: !tier.startsWith('byok_'), ag1_supported: !tier.startsWith('byok_'),
+      has_discrepancy: false, summary: 'Concordant',
+    },
+    ag1: discordant ? {
+      scores: {
+        screen_enhancer_overlap: { ref: 0.2, alt: 0.4, delta: 0.2, ref_positive: true, alt_positive: true },
+        screen_promoter_overlap: { ref: 0.1, alt: 0.12, delta: 0.02, ref_positive: false, alt_positive: false },
+        rechip_bivalent_overlap: { ref: 0.1, alt: 0.2, delta: 0.1, ref_positive: false, alt_positive: false },
+      },
+      comparison_tracks: [{
+        kind: 'histone', mark: 'H3K27ac', opposite_ge1pct: true, ag2_rel_pct: 70, ag1_rel_pct: -20,
+        ag2_delta: Array(128).fill(0.35), ag1_delta: Array(128).fill(-0.1),
+      }],
+    } : null,
+  };
+}
+
+async function openApp(page, { status = BYOK_STATUS, protocol = 'https', host = 'epigenome-lens.test', urlPath = '', apiHandler = null, expectedPill = null } = {}) {
+  const origin = `${protocol}://${host}`;
   await page.route('**/*', async (route) => {
     const request = route.request();
     const url = new URL(request.url());
-    if (url.origin === origin && request.method() === 'GET') {
-      if (url.pathname === '/api/status') return route.fulfill({ json: status });
-      const asset = ASSETS.get(url.pathname);
-      if (asset) return route.fulfill({ path: join(__dirname, '../web', asset) });
+    if (url.origin === origin) {
+      if (apiHandler) {
+        const handled = await apiHandler(route, request, url);
+        if (handled) return;
+      }
+      if (request.method() === 'GET') {
+        if (url.pathname === '/api/status') return route.fulfill({ json: status });
+        const asset = ASSETS.get(url.pathname);
+        if (asset) return route.fulfill({ path: join(__dirname, '../web', asset) });
+      }
     }
     await route.abort();
     throw new Error(`Unexpected browser request: ${request.method()} ${url.origin}${url.pathname}`);
   });
-  await page.goto(origin);
+  await page.goto(origin + urlPath);
   const ready = protocol === 'https' && status.live_available;
-  await expect(page.locator('#api-status-pill')).toHaveText(ready ? 'Cache + BYOK Live' : 'Cache Only');
+  await expect(page.locator('#api-status-pill')).toHaveText(expectedPill || (ready ? 'Cache + BYOK Live' : 'Cache Only'));
 
   const keyPanel = page.locator('#byok-header-editor');
   return {
@@ -152,3 +245,191 @@ for (const [label, options] of [
     await expect(themeMenu).toBeVisible();
   });
 }
+
+test('discordant variant renders AG2 first, collapses AG1 by default, and toggles AG1 inspector', async ({ page }) => {
+  const payload = makeVariantPayload({ discordant: true, rsid: 'rs752281590' });
+  await openApp(page, {
+    apiHandler: async (route, request, url) => {
+      if (url.pathname === '/api/query' && request.method() === 'POST') {
+        await route.fulfill({ json: payload });
+        return true;
+      }
+      return false;
+    },
+  });
+
+  await page.locator('#query-input').fill('rs752281590');
+  await page.locator('#submit-btn').click();
+  await expect(page.locator('#workspace')).toBeVisible();
+  await expect(page.locator('#ag2-summary-cards .ag2-sum-card')).toHaveCount(3);
+  await expect(page.locator('#ag1-discrepancy-section')).toBeVisible();
+  await expect(page.locator('#ag1-disc-body')).toBeHidden();
+
+  await page.locator('#ag1-disc-toggle').click();
+  await expect(page.locator('#ag1-disc-body')).toBeVisible();
+  await expect(page.locator('#ag1-disc-toggle')).toHaveAttribute('aria-expanded', 'true');
+  await expect(page.locator('#ag1-score-diff-table')).toContainText('reChIP Bivalent');
+
+  // Focusing an evidence track updates URL and shows evidence bar; Show all tracks resets it
+  await page.locator('.evidence-jump-btn').first().click();
+  await expect(page.locator('#focused-track-evidence')).toBeVisible();
+  await expect(page).toHaveURL(/track=histone/);
+  await page.locator('#clear-evidence-focus-btn').click();
+  await expect(page.locator('#focused-track-evidence')).toBeHidden();
+  await expect(page).not.toHaveURL(/track=/);
+});
+
+test('histone-only cell line canvas hover maps rows accurately even on ATAC 4 bp zoom and resets on mouseleave', async ({ page }) => {
+  const payload = makeVariantPayload({
+    condition: 'EFO:0003042', label: 'H1-hESC', withFineAtac: false, tier: 'byok_live', rsid: null,
+  });
+  await openApp(page, {
+    urlPath: '?chrom=chr7&pos=117587806&ref=G&alt=C&condition=EFO%3A0003042&track=nonexistent',
+    apiHandler: async (route, request, url) => {
+      if (url.pathname === '/api/query' && request.method() === 'POST') {
+        await route.fulfill({ json: payload });
+        return true;
+      }
+      return false;
+    },
+  });
+
+  await expect(page.locator('#workspace')).toBeVisible();
+  // Missing-track notice shown; dismissing preserves H1-hESC condition in URL
+  await expect(page.locator('#focused-track-evidence')).toContainText('Channel Unavailable');
+  await page.locator('#focused-track-evidence button', { hasText: 'Dismiss' }).click();
+  await expect(page.locator('#focused-track-evidence')).toBeHidden();
+  await expect(page).toHaveURL(/condition=EFO%3A0003042/);
+  await expect(page).not.toHaveURL(/track=/);
+
+  // Switch to ATAC 4 bp zoom even though fine_atac is null (H1-hESC has histone tracks only)
+  await page.locator('[data-zoom="fine"]').click();
+  const canvas = page.locator('#tracks-canvas');
+  const box = await canvas.boundingBox();
+  // Row 0 is y=[26..92), Row 1 (H3K4me3) is y=[92..158)
+  await page.mouse.move(box.x + 200, box.y + 120);
+  await expect(page.locator('#track-hover-readout')).toContainText('H3K4me3 @ chr7:');
+
+  // Leaving canvas resets hover readout back to default hint
+  await page.mouse.move(box.x - 10, box.y - 10);
+  await expect(page.locator('#track-hover-readout')).toContainText('Hover tracks to inspect coordinates and values');
+});
+
+test('cache miss to manual BYOK live query sends key only on live route and never stores it in Web Storage', async ({ page }) => {
+  const liveKey = 'placeholder-browser-byok-key-123456';
+  const requests = [];
+  const miss = {
+    status: 'cache_miss',
+    live_available: false,
+    variant: { chrom: 'chr7', pos: 117587806, ref: 'G', alt: 'C', condition: 'EFO:0001187', condition_label: 'HepG2' },
+    condition: { curie: 'EFO:0001187', label: 'HepG2', mlp_applicable: false },
+    locus: { chrom: 'chr7', pos: 117587806, ref: 'G', left_flank: 'ACGTACGTAC', right_flank: 'TGCATGCATG' },
+  };
+  const livePayload = makeVariantPayload({
+    condition: 'EFO:0001187', label: 'HepG2', tier: 'byok_live', rsid: null,
+  });
+
+  await openApp(page, {
+    host: 'epigenome-lens.cc',
+    status: { live_available: false },
+    expectedPill: 'Cache + BYOK Live',
+    apiHandler: async (route, request, url) => {
+      if (url.pathname === '/api/byok/status' && request.method() === 'GET') {
+        await route.fulfill({
+          json: {
+            live_available: true, live_mode: 'byok', live_manual_only: true, live_via_gateway: true,
+            live_profile: 'ag2_reference', live_conditions: ['EFO:0002067', 'EFO:0001187'],
+          },
+        });
+        return true;
+      }
+      if (url.pathname === '/api/status' && request.method() === 'GET') {
+        await route.fulfill({ json: { live_available: false } });
+        return true;
+      }
+      if (url.pathname === '/api/query' && request.method() === 'POST') {
+        requests.push({ path: url.pathname, headers: request.headers(), body: request.postDataJSON() });
+        await route.fulfill({ json: miss });
+        return true;
+      }
+      if (url.pathname === '/api/byok/live' && request.method() === 'POST') {
+        requests.push({ path: url.pathname, headers: request.headers(), body: request.postDataJSON() });
+        await route.fulfill({ json: livePayload });
+        return true;
+      }
+      return false;
+    },
+  });
+
+  await expect(page.locator('#api-status-pill')).toHaveText('Cache + BYOK Live');
+  await page.locator('#condition-select').selectOption('EFO:0001187');
+  await page.locator('#query-input').fill('chr7:117587806 G>C');
+  await page.locator('#submit-btn').click();
+
+  await expect(page.locator('#confirm-live-query-btn')).toHaveText('Set an API key to run live');
+  const inlineInput = page.locator('#feedback-area .byok-key-input');
+  await inlineInput.fill(liveKey);
+  await page.locator('#feedback-area .byok-save').click();
+  await expect(page.locator('#confirm-live-query-btn')).toHaveText('Run AG2 BYOK Query');
+
+  await page.locator('#confirm-live-query-btn').click();
+  await expect(page.locator('#workspace')).toBeVisible();
+  await expect(page.locator('#telemetry-banner')).toContainText('Live AG2 BYOK · Result not stored');
+  await expect(page.locator('#mlp-scores-section')).toBeHidden();
+
+  expect(requests.map((r) => r.path)).toEqual(['/api/query', '/api/byok/live']);
+  expect(requests[0].headers['x-alphagenome-key']).toBeUndefined();
+  expect(requests[1].headers['x-alphagenome-key']).toBe(liveKey);
+  expect(requests[1].headers['x-client-session']).toBeUndefined();
+
+  const stored = await page.evaluate(() => ({
+    local: JSON.stringify(localStorage),
+    session: JSON.stringify(sessionStorage),
+  }));
+  expect(stored.local).not.toContain(liveKey);
+  expect(stored.session).not.toContain(liveKey);
+});
+
+test('gene matches paginate cleanly and stale suggest responses never reopen after submit', async ({ page }) => {
+  const variants = Array.from({ length: 65 }, (_, i) => ({
+    rsid: `rs${1000 + i}`, chrom: 'chr7', pos: 117500000 + i * 10, ref: 'A', alt: 'G', threshold_discordant: i === 0,
+  }));
+  let releaseSuggest;
+  const suggestReady = new Promise((resolve) => { releaseSuggest = resolve; });
+
+  await openApp(page, {
+    apiHandler: async (route, request, url) => {
+      if (url.pathname === '/api/suggest' && request.method() === 'GET') {
+        await suggestReady;
+        await route.fulfill({ json: { genes: [{ gene: 'CFTR', count: 65, discordant: 1 }], variants: [], locus: null } });
+        return true;
+      }
+      if (url.pathname === '/api/query' && request.method() === 'POST') {
+        await route.fulfill({ json: { status: 'gene_matches', gene: 'CFTR', variants } });
+        return true;
+      }
+      return false;
+    },
+  });
+
+  await page.locator('#query-input').fill('CFTR');
+  await page.waitForTimeout(180); // let suggest debounce fire
+  await page.locator('#submit-btn').click();
+  await expect(page.locator('#gene-match-grid .gene-match-btn')).toHaveCount(60);
+  await expect(page.locator('#gene-page-label')).toHaveText('Page 1 of 2');
+
+  // Release delayed /api/suggest after submit -> suggest box must remain hidden
+  releaseSuggest();
+  await page.waitForTimeout(80);
+  await expect(page.locator('#suggest-box')).toBeHidden();
+
+  // Navigate to page 2 and back to page 1
+  await page.locator('#gene-next-btn').click();
+  await expect(page.locator('#gene-match-grid .gene-match-btn')).toHaveCount(5);
+  await expect(page.locator('#gene-page-label')).toHaveText('Page 2 of 2');
+  await expect(page).toHaveURL(/page=2/);
+
+  await page.locator('#gene-prev-btn').click();
+  await expect(page.locator('#gene-match-grid .gene-match-btn')).toHaveCount(60);
+  await expect(page).not.toHaveURL(/page=/);
+});

@@ -140,7 +140,7 @@ def make_release(engine, provider, secret, armed, *, public_armed=None, admissio
 
         def end_headers(self):
             self.send_header('X-Lens-Byok-Origin', 'signed-live-v1')
-            if hasattr(self, 'retry_after'):
+            if getattr(self, 'retry_after', None) is not None:
                 self.send_header('Retry-After', str(self.retry_after))
             return super().end_headers()
 
@@ -163,6 +163,9 @@ def make_release(engine, provider, secret, armed, *, public_armed=None, admissio
                 self.rfile = original
 
         def _enforce_local_client(self):
+            self.retry_after = None
+            self.release_scope = None
+            self.network_bucket = None
             if not super()._enforce_local_client():
                 return False
             is_query = self.command == 'POST' and self.path == '/api/query'
@@ -188,19 +191,26 @@ def make_release(engine, provider, secret, armed, *, public_armed=None, admissio
                 return False
             body = b''
             if is_query:
+                prev_timeout = self.connection.gettimeout()
                 try:
                     lengths = self.headers.get_all('Content-Length', [])
                     if len(lengths) != 1 or not fullmatch(r'[0-9]{1,4}', lengths[0]):
                         raise ValueError()
-                    size = int(lengths[0]); self.connection.settimeout(4)
+                    size = int(lengths[0])
                     if not 1 <= size <= 1024:
                         raise ValueError()
+                    self.connection.settimeout(4)
                     body = self.rfile.read(size)
                     if len(body) != size:
                         raise ValueError()
                 except (ValueError, OSError):
                     self._send_json({'status': 'error'}, 400)
                     return False
+                finally:
+                    try:
+                        self.connection.settimeout(prev_timeout)
+                    except OSError:
+                        pass
             expected = sign(secret, stamp, nonce, self.command, self.path, bucket, body, keys[0] if keys else '', scope=scope)
             if not compare_digest(expected, signature) or not replay.accept(nonce):
                 self._send_json({'status': 'error'}, 403)
@@ -210,11 +220,12 @@ def make_release(engine, provider, secret, armed, *, public_armed=None, admissio
                 if not scope_armed(scope):
                     self._send_json({'status': 'error', 'message': 'Live BYOK is disabled.'}, 503)
                     return False
+                allowed_conditions = live_conditions if scope == 'public' else (K562,)
                 try:
                     variant = json.loads(body)
                     if (not isinstance(variant, dict) or set(variant) != {'chrom', 'pos', 'ref', 'alt', 'condition', 'allow_live', 'async_mode'}
                             or variant['allow_live'] is not True or variant['async_mode'] is not False
-                            or type(variant['condition']) is not str or variant['condition'] not in live_conditions
+                            or type(variant['condition']) is not str or variant['condition'] not in allowed_conditions
                             or (scope == 'canary' and receipt is not None and any(variant[k] != v for k, v in CANARY.items()))):
                         raise ValueError()
                 except (UnicodeError, ValueError):

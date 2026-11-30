@@ -46,6 +46,33 @@ class AdmissionTest(unittest.TestCase):
         self.assertEqual(admission.active, 0)
         self.assertEqual(len(admission.fresh), 2)
 
+    def test_invalid_limits_and_staggered_retry_after(self):
+        for kwargs in (
+            {"concurrent": 0},
+            {"concurrent": 5, "global_starts": 4},
+            {"network_starts": 0},
+            {"network_starts": 5, "global_starts": 4},
+            {"window": 0},
+            {"window": 61},
+        ):
+            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                Admission(**kwargs)
+
+        now = [10.0]
+        admission = Admission(concurrent=2, network_starts=2, global_starts=4, window=60, clock=lambda: now[0])
+        r1, _ = admission.admit('net1')
+        now[0] = 25.0
+        r2, _ = admission.admit('net1')
+        r1()
+        r2()
+        # Next request from net1 at t=35 must wait until t=70 (35s remaining)
+        now[0] = 35.0
+        self.assertEqual(admission.admit('net1'), (None, 35))
+        # Different network is still admitted
+        r3, retry = admission.admit('net2')
+        self.assertIsNone(retry)
+        r3()
+
 
 if __name__ == '__main__':
     unittest.main()

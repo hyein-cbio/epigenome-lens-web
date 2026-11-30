@@ -235,3 +235,64 @@ class LiveByokTransportTest(unittest.TestCase):
                 provider(self.preflight, key, disconnected=started.is_set)
             self.assertTrue(cancelled.wait(1), "gRPC server did not receive cancellation")
             self.assertEqual(len(received), 3, "no ALT call may start after REF is aborted")
+
+    def test_memo_refuses_symlinks_and_alleles_normalizes_ambiguous_bases(self):
+        directory, identity = self.write_legacy_memo(self.alleles[0])
+        outside = self.root / "outside.tsv"
+        outside.write_text("name\n", encoding="utf-8")
+        (directory / "atac.tsv").unlink()
+        (directory / "atac.tsv").symlink_to(outside)
+        with self.assertRaisesRegex(ValueError, "symlink"):
+            self.live._read_memo(self.memo, identity, self.interval, lambda *a, **k: [])
+
+        # Non-ACGT IUPAC bases normalize to N while preserving REF/ALT substitution
+        fasta = self.root / "ambig.fa"
+        seq = "R" * 100 + "A" + "y" * (16_384 - 101)
+        fasta.write_bytes((">chr1\n" + seq + "\n").encode("ascii"))
+        fasta.with_suffix(".fa.fai").write_text(f"chr1\t{len(seq)}\t6\t{len(seq)}\t{len(seq) + 1}\n", encoding="utf-8")
+        ref_seq, alt_seq = self.live._alleles(fasta, {"chrom": "chr1", "pos": 101, "ref": "A", "alt": "G"}, (0, 16_384))
+        self.assertEqual(ref_seq[0], "N")
+        self.assertEqual(ref_seq[100], "A")
+        self.assertEqual(alt_seq[100], "G")
+        self.assertEqual(ref_seq[-1], "N")
+        with self.assertRaisesRegex(ValueError, "does not match"):
+            self.live._alleles(fasta, {"chrom": "chr1", "pos": 101, "ref": "C", "alt": "G"}, (0, 16_384))
+
+    @unittest.skipUnless(importlib.util.find_spec("alphagenome"), "optional pinned BYOK SDK not installed")
+    def test_stop_file_and_grpc_error_status_mapping(self):
+        import grpc
+        from alphagenome.protos.v2 import dna_model_service_pb2_grpc
+
+        provider = self.live.make_live_provider(self.fasta)
+        stop = self.root / "alphagenome-v2.STOP"
+        stop.touch()
+        stub = MagicMock()
+        with patch.object(grpc, "secure_channel"), patch.object(self.live, "STOP_FILE", stop), \
+                patch.object(dna_model_service_pb2_grpc, "DnaModelServiceV2Stub", return_value=stub):
+            with self.assertRaises(self.live.ByokBusy):
+                provider(self.preflight, "local-fixture-key", disconnected=lambda: False)
+            self.assertEqual(stub.PredictSequence.future.call_count, 0)
+
+        stop.unlink()
+        for code, expected_exc in (
+            (grpc.StatusCode.UNAUTHENTICATED, self.live.ByokKeyRejected),
+            (grpc.StatusCode.PERMISSION_DENIED, self.live.ByokKeyRejected),
+            (grpc.StatusCode.DEADLINE_EXCEEDED, TimeoutError),
+            (grpc.StatusCode.RESOURCE_EXHAUSTED, self.live.ByokBusy),
+            (grpc.StatusCode.INTERNAL, RuntimeError),
+        ):
+            class FakeRpcError(grpc.RpcError):
+                def __init__(self, status_code):
+                    self._code = status_code
+
+                def code(self):
+                    return self._code
+
+            stub.PredictSequence.future.reset_mock()
+            stub.PredictSequence.future.return_value.result.side_effect = FakeRpcError(code)
+            stub.PredictSequence.future.return_value.done.return_value = True
+            with self.subTest(code=code.name), patch.object(grpc, "secure_channel"), \
+                    patch.object(self.live, "STOP_FILE", stop), \
+                    patch.object(dna_model_service_pb2_grpc, "DnaModelServiceV2Stub", return_value=stub):
+                with self.assertRaises(expected_exc):
+                    provider(self.preflight, "local-fixture-key", disconnected=lambda: False)

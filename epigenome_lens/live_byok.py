@@ -28,6 +28,7 @@ MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 PROVIDER_ADDRESS = "dns:///gdmscience.googleapis.com:443"
 OUTPUTS = ("CHIP_HISTONE", "ATAC")
 STOP_FILE = Path(__file__).resolve().parents[1] / "data/runtime/alphagenome-v2.STOP"
+_DNA_NORM = str.maketrans({chr(c): "N" for c in range(128) if chr(c) not in "ACGT"})
 
 
 class ByokKeyRejected(Exception):
@@ -85,8 +86,7 @@ def _window(variant: dict) -> tuple[int, int]:
 def _alleles(fasta_path: Path, variant: dict, bounds: tuple[int, int]) -> tuple[str, str]:
     # Adapted from the archived epigenomic_pair.allele_sequences; do not send
     # custom sequence input or produce a disk artifact on an HTTP request.
-    reference = read_sequence(fasta_path, variant["chrom"], *bounds)
-    reference = "".join(base if base in "ACGT" else "N" for base in reference)
+    reference = read_sequence(fasta_path, variant["chrom"], *bounds).translate(_DNA_NORM)
     offset = variant["pos"] - 1 - bounds[0]
     if len(reference) != CONTEXT_BP or reference[offset] != variant["ref"]:
         raise ValueError("Live REF does not match the reference")
@@ -104,14 +104,21 @@ def _memo_identity(sequence, interval, condition=K562):
 def _read_memo(memo_root, identity, interval, read_tsv):
     """Read-only adaptation of archived ConservativeClient._load."""
     key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
-    directory = memo_root / "ag2" / key
-    if directory.is_symlink():
+    ag2_dir = memo_root / "ag2"
+    directory = ag2_dir / key
+    if memo_root.is_symlink() or ag2_dir.is_symlink() or directory.is_symlink():
         raise ValueError("refusing a memo symlink")
     if not directory.exists():
         return None
-    summary = json.loads((directory / "response.json").read_text(encoding="utf-8"))
+    response_path = directory / "response.json"
+    if response_path.is_symlink():
+        raise ValueError("refusing a memo symlink")
+    summary = json.loads(response_path.read_text(encoding="utf-8"))
     if summary["identity"] != identity:
         raise ValueError("RPC memo identity mismatch")
+    for name in summary["files"]:
+        if Path(name).name != name or (directory / name).is_symlink():
+            raise ValueError("refusing a memo symlink")
     verify_files(directory, summary)
     tracks = {}
     for name in ("chip_histone", "atac"):
