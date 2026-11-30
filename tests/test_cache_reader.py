@@ -102,27 +102,35 @@ class CacheReaderTests(unittest.TestCase):
         self.assertEqual(sym_engine.query_variant(query="chr1:13 A>T")["status"], "cache_miss")
         self.assertEqual(sym_engine.list_server_cache(), [])
 
+
+class ReferenceReaderTests(unittest.TestCase):
     def test_reference_reader_handles_invalid_fai_truncation_and_cache_refresh(self):
         from epigenome_lens.reference import read_sequence
 
-        root = self.cache_dir.parent
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
         fasta = root / "custom.fa"
         fai = root / "custom.fa.fai"
         fasta.write_bytes(b">chr1\nACGTACGT\n")
         fai.write_text("chr1\t8\t6\t8\t9\n", encoding="utf-8")
         self.assertEqual(read_sequence(fasta, "chr1", 0, 4), "ACGT")
 
-        # Updating .fai size/mtime invalidates cached index immediately
-        fasta.write_bytes(b">chr1\nTTTTAAAA\n")
-        fai.write_text("chr1\t8\t6\t8\t9\nchr2\t4\t6\t4\t5\n", encoding="utf-8")
+        # An in-place rewrite can change the offset without changing size or mtime.
+        before = fai.stat()
+        fasta.write_bytes(b">chr1 x\nTTTTAAAA\n")
+        fai.write_text("chr1\t8\t8\t8\t9\n", encoding="utf-8")
+        os.utime(fai, ns=(before.st_atime_ns, before.st_mtime_ns))
+        after = fai.stat()
+        self.assertEqual((after.st_size, after.st_mtime_ns), (before.st_size, before.st_mtime_ns))
         self.assertEqual(read_sequence(fasta, "chr1", 0, 4), "TTTT")
 
         # Malformed .fai geometry (bases=0) raises ValueError instead of ZeroDivisionError
-        fai.write_text("chr1\t8\t6\t0\t0\n", encoding="utf-8")
-        with self.assertRaises(ValueError):
+        fai.write_text("chr1\t8\t8\t0\t0\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "Invalid FASTA index geometry"):
             read_sequence(fasta, "chr1", 0, 4)
 
         # Truncated FASTA raises ValueError
-        fai.write_text("chr1\t20\t6\t20\t21\n", encoding="utf-8")
-        with self.assertRaises(ValueError):
+        fai.write_text("chr1\t20\t8\t20\t21\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "Truncated FASTA read"):
             read_sequence(fasta, "chr1", 0, 20)
