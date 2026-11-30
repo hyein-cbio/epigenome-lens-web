@@ -83,10 +83,11 @@ python3 -B -m unittest discover -s tests -p 'test_deployed_api.py' -k test_live_
 ### Automatic shutdown regression
 
 ```sh
-python3 -B -m unittest discover -s tests -p 'test_byok_health_ops.py' -v
+python3 -B -m unittest discover -s tests -p 'test_byok_health*.py' -v
+python3 -B -m unittest discover -s tests -p 'test_byok_operator_lock.py' -v
 ```
 
-This test uses an isolated temporary runtime and a fake verifier, without contacting Production or touching real gates. It checks healthy and transient behavior, automatic closure after two failures, and protection against deleting a replacement gate created by an operator during the checks.
+These Linux tests use isolated temporary state and fake probes, without contacting Production or touching real gates. They cover selector and bundle failures, readiness timeouts, lock contention, operator timeouts, and protection against deleting a replacement gate.
 
 To isolate a deployment failure, point `LENS_TEST_URL` at one hop at a time and leave `LENS_TEST_BYOK`, `LENS_TEST_BYOK_ALIAS`, and `LENS_TEST_BYOK_ORIGIN` unset unless checking the Vercel BYOK path:
 
