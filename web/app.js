@@ -193,10 +193,7 @@ function setThemeMenuOpen(open, { focusActive = false, returnFocus = false } = {
   const menu = byId('theme-menu');
   const trigger = byId('theme-toggle');
   if (!menu || !trigger) return;
-  if (open) {
-    const byokSettings = byId('byok-settings');
-    if (byokSettings) byokSettings.open = false;
-  }
+  if (open) setByokSettingsOpen(false);
   menu.hidden = !open;
   trigger.setAttribute('aria-expanded', String(open));
   if (open && focusActive) {
@@ -254,9 +251,6 @@ function initTheme() {
     } else if (e.key === 'End') {
       e.preventDefault();
       options[options.length - 1].focus();
-    } else if (e.key === 'Escape') {
-      e.preventDefault();
-      setThemeMenuOpen(false, { returnFocus: true });
     } else if (e.key === 'Tab') {
       setThemeMenuOpen(false);
     }
@@ -269,11 +263,28 @@ function initTheme() {
       setThemeMenuOpen(false, { returnFocus: true });
     });
   }
+}
 
-  document.addEventListener('click', (e) => {
-    if (!menu.hidden && !byId('theme-picker').contains(e.target)) {
-      setThemeMenuOpen(false);
+function initHeaderPopovers() {
+  const themePicker = byId('theme-picker');
+  const themeMenu = byId('theme-menu');
+  const settings = byId('byok-settings');
+
+  document.addEventListener('click', (event) => {
+    if (!themeMenu.hidden && !themePicker.contains(event.target)) setThemeMenuOpen(false);
+    if (settings.open && !settings.contains(event.target)) setByokSettingsOpen(false);
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape' || event.defaultPrevented) return;
+    const focused = document.activeElement;
+    if (!themeMenu.hidden) {
+      setThemeMenuOpen(false, { returnFocus: themePicker.contains(focused) });
+    } else if (settings.open) {
+      setByokSettingsOpen(false, { returnFocus: settings.contains(focused) });
+    } else {
+      return;
     }
+    event.preventDefault();
   });
 }
 
@@ -366,6 +377,18 @@ function resetKeyEditor(editor) {
   error.hidden = true;
 }
 
+function setByokSettingsOpen(open, { returnFocus = false } = {}) {
+  const settings = byId('byok-settings');
+  if (!settings || settings.open === open) return;
+  if (open) setThemeMenuOpen(false);
+  settings.open = open;
+  if (!open) {
+    resetKeyEditor(byId('byok-header-editor').firstElementChild);
+    syncByokUi();
+    if (returnFocus) settings.querySelector('summary').focus();
+  }
+}
+
 function cancelLiveRequest() {
   const request = activeLiveRequest;
   activeLiveRequest = null;
@@ -432,23 +455,12 @@ function makeKeyEditor({ inline = false } = {}) {
 
 function initByok() {
   const settings = byId('byok-settings');
-  const editor = makeKeyEditor();
-  byId('byok-header-editor').append(editor);
-  settings.addEventListener('toggle', () => {
-    if (!settings.open) {
-      resetKeyEditor(editor);
-      syncByokUi();
-    }
-  });
-  document.addEventListener('click', (event) => {
-    if (settings.open && !settings.contains(event.target)) settings.open = false;
-  });
-  document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape' && settings.open) {
-      const restoreFocus = settings.contains(document.activeElement);
-      settings.open = false;
-      if (restoreFocus) settings.querySelector('summary').focus();
-    }
+  byId('byok-header-editor').append(makeKeyEditor());
+  settings.querySelector('summary').addEventListener('click', (event) => {
+    // Native keyboard activation dispatches a click too. Reset on close now,
+    // rather than waiting for a toggle event that a quick reopen can coalesce.
+    event.preventDefault();
+    setByokSettingsOpen(!settings.open);
   });
   // A page restored from the back/forward cache must not keep the key.
   window.addEventListener('pagehide', clearTabApiKey);
@@ -459,9 +471,8 @@ function focusKeyEditor() {
   const inlineInput = document.querySelector('#feedback-area .byok-key-input');
   if (inlineInput && !inlineInput.disabled) inlineInput.focus();
   else {
-    const settings = byId('byok-settings');
-    settings.open = true;
-    const input = settings.querySelector('.byok-key-input');
+    setByokSettingsOpen(true);
+    const input = byId('byok-header-editor').querySelector('.byok-key-input');
     if (!input.disabled) input.focus();
   }
 }
@@ -2606,6 +2617,7 @@ function loadFromUrl() {
 async function boot() {
   initTheme();
   initByok();
+  initHeaderPopovers();
   bindEvents();
   await refreshStatus();
   loadFromUrl();

@@ -118,6 +118,8 @@ function themeHarness() {
   }));
   const trigger = makeTarget();
   const settings = { open: true };
+  const editor = {};
+  let editorReset = false;
   const menu = Object.assign(makeTarget(), {
     hidden: true,
     querySelectorAll: () => options,
@@ -129,6 +131,7 @@ function themeHarness() {
     ['theme-menu', menu],
     ['theme-picker', picker],
     ['byok-settings', settings],
+    ['byok-header-editor', { firstElementChild: editor }],
   ]);
   const document = {
     documentElement: { dataset: {} },
@@ -144,17 +147,20 @@ function themeHarness() {
   });
   const run = (source) => vm.runInContext(source, context);
   run(app);
+  context.resetKeyEditor = (target) => { editorReset = target === editor; };
+  context.syncByokUi = () => {};
   run('initTheme()');
   const click = (target) => {
     for (const listener of target.listeners.get('click') || []) listener({ target, stopPropagation() {} });
   };
-  return { document, menu, options, run, settings, trigger, click };
+  return { menu, settings, trigger, click, get editorReset() { return editorReset; } };
 }
 
-test('opening the theme menu closes the BYOK popover', () => {
+test('opening the theme menu closes the BYOK popover and resets the editor', () => {
   const h = themeHarness();
   h.click(h.trigger);
   assert.equal(h.settings.open, false);
+  assert.equal(h.editorReset, true);
   assert.equal(h.menu.hidden, false);
 });
 

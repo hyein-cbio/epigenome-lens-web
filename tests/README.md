@@ -12,7 +12,7 @@ npx playwright install chromium
 npm test
 ```
 
-`npm run test:node` runs the BYOK unit suite. `npm run test:browser` serves this checkout's static `web/` assets on a test-owned loopback server using an OS-assigned port, then uses a real Chromium browser to click the BYOK and theme controls.
+`npm run test:node` runs the BYOK unit suite. `npm run test:browser` uses real Chromium with intercepted HTTP and HTTPS requests that serve this checkout's static `web/` assets and mock API status. It checks mouse and keyboard switching, Escape and focus, draft reset, and cache-only restrictions without calling any live API.
 
 ## Before deploying: isolated API regression tests
 
