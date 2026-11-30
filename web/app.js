@@ -691,7 +691,9 @@ function renderExamples() {
       btn.title = ex.note;
       const gene = ex.genes && ex.genes.length ? ex.genes[0] : ex.chrom;
       btn.append(el('span', `${ex.rsid}`), el('span', gene, 'chip-sub'));
-      btn.addEventListener('click', () => runVariantQuery({ chrom: ex.chrom, pos: ex.pos, ref: ex.ref, alt: ex.alt }));
+      btn.addEventListener('click', () => runVariantQuery({
+        chrom: ex.chrom, pos: ex.pos, ref: ex.ref, alt: ex.alt, condition: DEFAULT_CONDITION, allowLive: false,
+      }));
       strip.append(btn);
     }
   }
@@ -1144,7 +1146,9 @@ function showGeneMatches(res, { requestedPage = 1, syncUrl = true } = {}) {
       right.append(nucleotidePair(v.ref, v.alt));
       if (v.threshold_discordant) right.append(el('span', 'AG1 diff', 'badge warn'));
       btn.append(left, right);
-      btn.addEventListener('click', () => runVariantQuery({ chrom: v.chrom, pos: v.pos, ref: v.ref, alt: v.alt, allowLive: false }));
+      btn.addEventListener('click', () => runVariantQuery({
+        chrom: v.chrom, pos: v.pos, ref: v.ref, alt: v.alt, condition: DEFAULT_CONDITION, allowLive: false,
+      }));
       grid.append(btn);
     }
   }

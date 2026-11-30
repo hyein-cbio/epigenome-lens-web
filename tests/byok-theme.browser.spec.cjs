@@ -378,6 +378,7 @@ test('cache miss to manual BYOK live query sends key only on live route and neve
   await expect(page.locator('#mlp-scores-section')).toBeHidden();
 
   expect(requests.map((r) => r.path)).toEqual(['/api/query', '/api/byok/live']);
+  expect(requests.map((r) => r.body.condition)).toEqual(['EFO:0001187', 'EFO:0001187']);
   expect(requests[0].headers['x-alphagenome-key']).toBeUndefined();
   expect(requests[1].headers['x-alphagenome-key']).toBe(liveKey);
   expect(requests[1].headers['x-client-session']).toBeUndefined();
@@ -517,4 +518,138 @@ test('gene matches paginate cleanly and stale suggest responses never reopen aft
   await page.locator('#gene-prev-btn').click();
   await expect(page.locator('#gene-match-grid .gene-match-btn')).toHaveCount(60);
   await expect(page).not.toHaveURL(/page=/);
+});
+
+const K562 = 'EFO:0002067';
+const HEPG2 = 'EFO:0001187';
+const COHORT_EXAMPLES = [
+  { rsid: 'rs75527207', chrom: 'chr7', pos: 117587806, ref: 'G', alt: 'C', genes: ['CFTR'] },
+  { rsid: 'rs752281590', chrom: 'chr3', pos: 47200000, ref: 'A', alt: 'G', genes: ['ITPR1'] },
+];
+const COHORT_MATCHES = Array.from({ length: 61 }, (_, i) => ({
+  rsid: `rs${1000 + i}`, chrom: 'chr7', pos: 117500000 + i * 10, ref: 'A', alt: 'G',
+}));
+
+function cacheOnlyLookup({ chrom, pos, ref, alt }) {
+  return { chrom, pos, ref, alt, condition: K562, allow_live: false, async_mode: false };
+}
+
+async function openCohortApp(page, { miss = false } = {}) {
+  const requests = [];
+  const controls = await openApp(page, {
+    status: { ...BYOK_STATUS, examples: COHORT_EXAMPLES },
+    apiHandler: async (route, request, url) => {
+      if (url.pathname === '/api/suggest' && request.method() === 'GET') {
+        await route.fulfill({ json: { genes: [], variants: [], locus: null } });
+        return true;
+      }
+      if (!['/api/query', '/api/byok/live'].includes(url.pathname) || request.method() !== 'POST') return false;
+      const body = request.postDataJSON();
+      requests.push({ path: url.pathname, body, key: request.headers()['x-alphagenome-key'] });
+      const { chrom, pos, ref, alt, condition } = body;
+      const label = condition === HEPG2 ? 'HepG2' : 'K562';
+      if (url.pathname === '/api/byok/live' || body.allow_live) {
+        await route.fulfill({ status: 500, json: { message: 'Unexpected live query in cohort shortcut test' } });
+      } else if (body.query === 'CFTR') {
+        // The API echoes the search condition even though the gene index is K562-only.
+        await route.fulfill({ json: {
+          status: 'gene_matches', gene: 'CFTR', condition, condition_label: label, variants: COHORT_MATCHES,
+        } });
+      } else {
+        const variant = [...COHORT_EXAMPLES, ...COHORT_MATCHES].find((v) => v.pos === pos);
+        const payload = (miss || condition !== K562) ? {
+          status: 'cache_miss', live_available: true,
+          variant: { chrom, pos, ref, alt, condition, condition_label: label },
+        } : makeVariantPayload({ chrom, pos, ref, alt, condition, label, rsid: variant?.rsid });
+        await route.fulfill({ json: payload });
+      }
+      return true;
+    },
+  });
+  return { ...controls, requests, condition: page.locator('#condition-select') };
+}
+
+for (const example of COHORT_EXAMPLES) {
+  test(`K562 cohort example ${example.rsid} opens a cached result while HepG2 is selected`, async ({ page }) => {
+    const { requests, condition } = await openCohortApp(page);
+    await condition.selectOption(HEPG2);
+    await page.locator('#example-strip').getByRole('button', { name: new RegExp(example.rsid) }).click();
+    await expect(condition).toHaveValue(K562);
+    await expect(page.locator('#telemetry-banner')).toContainText(example.rsid);
+    await expect(page.locator('#telemetry-banner')).toContainText('From Cache');
+    await expect(page).toHaveURL((url) => url.searchParams.get('pos') === String(example.pos) && !url.searchParams.has('condition'));
+    expect(requests).toEqual([{ path: '/api/query', body: cacheOnlyLookup(example), key: undefined }]);
+  });
+}
+
+test('K562 gene match on page two uses K562 and restores pagination and variant with Back and Forward', async ({ page }) => {
+  const { requests, condition } = await openCohortApp(page);
+  await condition.selectOption(HEPG2);
+  const input = page.locator('#query-input');
+  await input.fill('CFTR');
+  await input.press('Enter');
+  await expect(page.getByRole('heading', { name: /61 Cached K562 Variants/ })).toBeVisible();
+  await page.locator('#gene-next-btn').click();
+
+  const lastMatch = COHORT_MATCHES.at(-1);
+  const lastButton = page.locator(`[data-rsid="${lastMatch.rsid}"]`);
+  const pageLabel = page.locator('#gene-page-label');
+  await expect(pageLabel).toHaveText('Page 2 of 2');
+  await condition.selectOption(HEPG2);
+  await lastButton.click();
+  await expect(condition).toHaveValue(K562);
+  await expect(page.locator('#telemetry-banner')).toContainText(lastMatch.rsid);
+  await expect(page).toHaveURL((url) => url.searchParams.get('pos') === String(lastMatch.pos) && !url.searchParams.has('condition'));
+
+  await page.goBack();
+  await expect(page).toHaveURL(/\?q=CFTR&page=2$/);
+  await expect(lastButton).toBeVisible();
+  await page.goBack();
+  await expect(page).toHaveURL(/\?q=CFTR$/);
+  await expect(pageLabel).toHaveText('Page 1 of 2');
+  await page.goForward();
+  await expect(pageLabel).toHaveText('Page 2 of 2');
+  await condition.selectOption(HEPG2);
+  await page.goForward();
+  await expect(page.locator('#workspace')).toBeVisible();
+  await expect(page.locator('#telemetry-banner')).toContainText(lastMatch.rsid);
+  await expect(condition).toHaveValue(K562);
+
+  expect(requests).toEqual([
+    { path: '/api/query', body: { query: 'CFTR', condition: HEPG2, allow_live: false, async_mode: false }, key: undefined },
+    { path: '/api/query', body: cacheOnlyLookup(lastMatch), key: undefined },
+  ]);
+});
+
+test('K562 shortcut cache misses do not auto-run BYOK even with a key and auto-run enabled', async ({ page }) => {
+  const { requests, condition, keyButton, keyInput } = await openCohortApp(page, { miss: true });
+  await keyButton.click();
+  await keyInput.fill('placeholder-k562-shortcut-key');
+  await keyInput.press('Enter');
+  await keyButton.click();
+  const autoLive = page.locator('#auto-live');
+  await autoLive.check();
+
+  const example = COHORT_EXAMPLES[0];
+  await condition.selectOption(HEPG2);
+  await page.locator('#example-strip').getByRole('button', { name: /rs75527207/ }).click();
+  const feedback = page.locator('#feedback-area');
+  await expect(feedback).toContainText('Cache Miss · 0 API Calls Sent');
+  await expect(feedback).toContainText(`K562 (${K562})`);
+
+  await condition.selectOption(HEPG2);
+  const input = page.locator('#query-input');
+  await input.fill('CFTR');
+  await input.press('Enter');
+  const firstMatch = COHORT_MATCHES[0];
+  await expect(autoLive).toBeChecked();
+  await page.locator(`[data-rsid="${firstMatch.rsid}"]`).click();
+  await expect(feedback).toContainText('Cache Miss · 0 API Calls Sent');
+  await expect(feedback).toContainText(`K562 (${K562})`);
+  await expect(condition).toHaveValue(K562);
+  expect(requests).toEqual([
+    { path: '/api/query', body: cacheOnlyLookup(example), key: undefined },
+    { path: '/api/query', body: { query: 'CFTR', condition: HEPG2, allow_live: false, async_mode: false }, key: undefined },
+    { path: '/api/query', body: cacheOnlyLookup(firstMatch), key: undefined },
+  ]);
 });
