@@ -104,6 +104,89 @@ class CacheReaderTests(unittest.TestCase):
 
 
 class ReferenceReaderTests(unittest.TestCase):
+    def write_reference(self, data, index):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        fasta = root / "custom.fa"
+        fasta.write_bytes(data)
+        fasta.with_suffix(".fa.fai").write_text(index, encoding="utf-8")
+        return fasta
+
+    def test_reference_reader_preserves_iupac_bases_and_lf_crlf_wrapping(self):
+        from epigenome_lens.reference import read_sequence
+
+        for newline in (b"\n", b"\r\n"):
+            with self.subTest(newline=newline):
+                header = b">chr1 description" + newline
+                data = header + newline.join((b"acgtrys", b"wkmbdhv", b"n"))
+                fasta = self.write_reference(data, f"chr1\t15\t{len(header)}\t7\t{7 + len(newline)}\n")
+                self.assertEqual(read_sequence(fasta, "chr1", 0, 15), "ACGTRYSWKMBDHVN")
+                self.assertEqual(read_sequence(fasta, "chr1", 5, 10), "YSWKM")
+                self.assertEqual(read_sequence(fasta, "chr1", 14, 15), "N")
+
+        fasta = self.write_reference(b">chr1\nACGT", "chr1\t4\t6\t4\t4\n")
+        self.assertEqual(read_sequence(fasta, "chr1", 1, 4), "CGT")
+
+        data = b">chr1\nACGT\n>chr2 description\nTGCA\n"
+        index = f"chr1\t4\t6\t4\t5\nchr2\t4\t{data.index(b'TGCA')}\t4\t5\n"
+        fasta = self.write_reference(data, index)
+        self.assertEqual(read_sequence(fasta, "chr1", 0, 4), "ACGT")
+        self.assertEqual(read_sequence(fasta, "chr2", 0, 4), "TGCA")
+
+    def test_reference_reader_rejects_duplicates_and_offsets_outside_named_record_start(self):
+        from epigenome_lens.reference import read_sequence
+
+        data = b">chr1 ACGT\nACGT\nTGCA\n>chr2\nGGGG\nCCCC\n"
+        good = "chr1\t8\t11\t4\t5\n"
+        for index, error in (
+                (good + good, "Duplicate FASTA index entry"),
+                (good + "chr1\t8\t0\t4\t5\n", "Duplicate FASTA index entry"),
+                ("chr1\t8\t0\t4\t5\n", "Invalid FASTA offset"),
+                (f"chr1\t8\t{data.index(b'ACGT')}\t4\t5\n", "Invalid FASTA offset"),
+                (f"chr1\t8\t{data.index(b'TGCA')}\t4\t5\n", "Invalid FASTA offset"),
+                (f"chr1\t8\t{data.index(b'GGGG')}\t4\t5\n", "Invalid FASTA offset"),
+        ):
+            with self.subTest(index=index):
+                fasta = self.write_reference(data, index)
+                with self.assertRaisesRegex(ValueError, error):
+                    read_sequence(fasta, "chr1", 0, 4)
+
+        fasta = self.write_reference(b">chr1\n>chr2\nACGTA\n", "chr1\t10\t6\t5\t6\n")
+        with self.assertRaisesRegex(ValueError, "Invalid FASTA offset"):
+            read_sequence(fasta, "chr1", 5, 9)
+
+    def test_reference_reader_rejects_overlapping_indexed_records(self):
+        from epigenome_lens.reference import read_sequence
+
+        data = b">chr1\nACGT\n>chr2 aaa\nTGCA\nCCCC\n"
+        chr2_entry = f"chr2\t8\t{data.index(b'TGCA')}\t4\t5\n"
+        fasta = self.write_reference(data, chr2_entry + "chr1\t4\t6\t4\t5\n")
+        self.assertEqual(read_sequence(fasta, "chr1", 0, 4), "ACGT")
+        self.assertEqual(read_sequence(fasta, "chr2", 0, 4), "TGCA")
+
+        # The overlong chr1 span aligns with valid bases in chr2.
+        fasta.with_suffix(".fa.fai").write_text(chr2_entry + "chr1\t20\t6\t4\t5\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "Overlapping FASTA index entries"):
+            read_sequence(fasta, "chr1", 12, 16)
+
+    def test_reference_reader_rejects_bad_geometry_and_same_length_invalid_bases(self):
+        from epigenome_lens.reference import read_sequence
+
+        for length, bases, width, body, end, error in (
+                (8, 4, 7, b"ACGT\nTGCA\n", 2, "Invalid FASTA index geometry"),
+                (8, 4, 4, b"ACGT\nTGCA\n", 2, "Invalid FASTA index geometry"),
+                (8, 4, 5, b"ACGT\r\nTGCA\r\n", 2, "Invalid FASTA line geometry"),
+                (10, 5, 6, b"ACGT\r\nTGCA\r\n", 2, "Invalid FASTA line geometry"),
+                (16, 4, 5, b"ACGT\nTGC\nAACGT\nTGCA\n", 16, "Invalid FASTA line geometry"),
+                (8, 4, 5, b"ACGT\nTGCA\nACGT\n", 2, "Invalid FASTA line geometry"),
+                (4, 4, 5, b"AC?T\n", 4, "Invalid FASTA sequence"),
+                (4, 4, 5, b"AC T\n", 4, "Invalid FASTA sequence"),
+                (4, 4, 5, b"AC\xffT\n", 4, "Invalid FASTA sequence"),
+        ):
+            with self.subTest(body=body, width=width):
+                fasta = self.write_reference(b">chr1\n" + body, f"chr1\t{length}\t6\t{bases}\t{width}\n")
+                with self.assertRaisesRegex(ValueError, error):
+                    read_sequence(fasta, "chr1", 0, end)
+
     def test_reference_reader_handles_invalid_fai_truncation_and_cache_refresh(self):
         from epigenome_lens.reference import read_sequence
 
@@ -123,6 +206,14 @@ class ReferenceReaderTests(unittest.TestCase):
         os.utime(fai, ns=(before.st_atime_ns, before.st_mtime_ns))
         after = fai.stat()
         self.assertEqual((after.st_size, after.st_mtime_ns), (before.st_size, before.st_mtime_ns))
+        self.assertEqual(read_sequence(fasta, "chr1", 0, 4), "TTTT")
+
+        fai.write_text("chr1\t8\t0\t8\t9\n", encoding="utf-8")
+        os.utime(fai, ns=(before.st_atime_ns, before.st_mtime_ns))
+        with self.assertRaisesRegex(ValueError, "Invalid FASTA offset"):
+            read_sequence(fasta, "chr1", 0, 4)
+        fai.write_text("chr1\t8\t8\t8\t9\n", encoding="utf-8")
+        os.utime(fai, ns=(before.st_atime_ns, before.st_mtime_ns))
         self.assertEqual(read_sequence(fasta, "chr1", 0, 4), "TTTT")
 
         # Malformed .fai geometry (bases=0) raises ValueError instead of ZeroDivisionError

@@ -241,6 +241,8 @@ def make_handler(engine: QueryEngine, *, byok_mock: Callable[[dict, str], dict] 
             except ByokBusy:
                 return self._send_json({"status": "error", "message": "The BYOK service is busy or rate limited."},
                                        HTTPStatus.TOO_MANY_REQUESTS)
+            except ReferenceUnavailable as exc:
+                return self._send_reference_unavailable(exc)
             except TimeoutError:
                 return self._send_json({"status": "error", "message": "The BYOK query timed out."},
                                        HTTPStatus.GATEWAY_TIMEOUT)

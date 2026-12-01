@@ -186,6 +186,21 @@ class QueryServerTest(unittest.TestCase):
                             self.assertEqual(data, {"status": "error", "message": "Reference data is unavailable."})
                             self.assertIn(str(missing), log.getvalue())
 
+    def test_corrupt_reference_returns_unavailable_for_query_and_suggest(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fasta = Path(directory) / "reference.fa"
+            index = fasta.with_suffix(".fa.fai")
+            for sequence, offset, error in ((b"AC?TACGTACGT", 6, "Invalid FASTA sequence"),
+                                            (b"ACGTACGTACGT", 0, "Invalid FASTA offset")):
+                fasta.write_bytes(b">chr1\n" + sequence + b"\n")
+                index.write_text(f"chr1\t12\t{offset}\t12\t13\n", encoding="utf-8")
+                with self.subTest(error=error), patch.object(self.engine, "fasta_path", fasta), redirect_stderr(StringIO()) as log:
+                    for response in (self.query("chr1:1"), request(self.base, "GET", "/api/query?q=chr1%3A1"),
+                                     request(self.base, "GET", "/api/suggest?q=chr1%3A1")):
+                        self.assertEqual(assert_json(self, response, expected=503),
+                                         {"status": "error", "message": "Reference data is unavailable."})
+                    self.assertIn(error, log.getvalue())
+
     def test_unexpected_failures_are_logged_but_not_returned(self):
         detail = "synthetic internal cache failure at /private/cache/index.json"
         for method, path, operation in (("GET", "/api/status", "status_summary"),

@@ -110,7 +110,7 @@ def _empty_rpc_stats() -> dict:
 
 
 class ReferenceUnavailable(RuntimeError):
-    """Operator-facing details for a missing or unreadable reference file."""
+    """Operator-facing details for missing, unreadable, or invalid reference data."""
 
 
 class QueryEngine:
@@ -258,7 +258,7 @@ class QueryEngine:
             if not self.fasta_path.is_file():
                 raise ReferenceUnavailable(f"Reference FASTA unavailable: {self.fasta_path}")
             seq = read_sequence(self.fasta_path, chrom, left_start, right_end)
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             raise ReferenceUnavailable(f"Cannot read reference FASTA or index for {self.fasta_path}: {exc}") from exc
         ref_idx = (pos - 1) - left_start
         ref_base = seq[ref_idx]

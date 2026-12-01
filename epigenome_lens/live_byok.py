@@ -12,7 +12,7 @@ import numpy as np
 
 from .artifacts import K562, verify_files
 from .cohort import CHROM_LENGTHS, THRESHOLDS
-from .query import CELL_TYPE_PRESETS
+from .query import CELL_TYPE_PRESETS, ReferenceUnavailable
 from .reference import read_sequence
 from .tracks import BIN_BP, CORE_MARKS, _extract_tracks, summarize_perturbations
 
@@ -86,7 +86,11 @@ def _window(variant: dict) -> tuple[int, int]:
 def _alleles(fasta_path: Path, variant: dict, bounds: tuple[int, int]) -> tuple[str, str]:
     # Adapted from the archived epigenomic_pair.allele_sequences; do not send
     # custom sequence input or produce a disk artifact on an HTTP request.
-    reference = read_sequence(fasta_path, variant["chrom"], *bounds).translate(_DNA_NORM)
+    try:
+        sequence = read_sequence(fasta_path, variant["chrom"], *bounds)
+    except (OSError, ValueError) as exc:
+        raise ReferenceUnavailable(f"Cannot read reference FASTA or index for {fasta_path}: {exc}") from exc
+    reference = sequence.translate(_DNA_NORM)
     offset = variant["pos"] - 1 - bounds[0]
     if len(reference) != CONTEXT_BP or reference[offset] != variant["ref"]:
         raise ValueError("Live REF does not match the reference")

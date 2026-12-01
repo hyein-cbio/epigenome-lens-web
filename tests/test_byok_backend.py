@@ -175,6 +175,33 @@ class MockByokBackendTest(unittest.TestCase):
         self.assertEqual(calls, [9201])
         self.assertFalse(self.fixtures["cache_dir"].exists())
 
+    def test_corrupt_reference_stops_byok_preflight_or_allele_construction(self):
+        from epigenome_lens.live_byok import _alleles, _window
+
+        fasta = self.engine.fasta_path
+        original = fasta.read_bytes()
+        key = "local-fixture-not-a-provider-key"
+        validations = []
+        predictions = []
+
+        def fake_provider(preflight, supplied_key, *, disconnected):
+            variant = preflight["variant"]
+            validations.append(variant["pos"])
+            sequences = _alleles(fasta, variant, _window(variant))
+            predictions.append(sequences)
+            return {"status": "ok"}
+
+        base = self.start_server(live_provider=fake_provider)
+        for base_index, expected_validations in ((MISS["pos"] - 2, []), (2000, [MISS["pos"]])):
+            with self.subTest(base_index=base_index):
+                # The reference fixture has a 6-byte header and 80-base LF-wrapped rows.
+                offset = 6 + base_index + base_index // 80
+                fasta.write_bytes(original[:offset] + b"?" + original[offset + 1:])
+                data = self.assert_clean_response(self.post(base=base, key=key), key, expected=503)
+                self.assertEqual(data, {"status": "error", "message": "Reference data is unavailable."})
+                self.assertEqual(validations, expected_validations)
+                self.assertEqual(predictions, [])
+
     def test_unexpected_handler_failure_stays_redacted_in_byok_mode(self):
         with patch.object(self.engine, "query_variant", side_effect=RuntimeError(KEY)):
             data = self.assert_clean_response(self.post(key=KEY), KEY, expected=500)
