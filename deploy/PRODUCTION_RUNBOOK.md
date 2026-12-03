@@ -41,6 +41,8 @@ systemctl is-active cloudflared nginx docker
 - The canonical private state is `~/.local/state/epigenome-lens/byok/`. It contains selectors, status-only logs, control gates, a spent canary receipt, and secret files. Do not include it in Git, Vercel's static output, a Docker build context, a support archive, or a request dump.
 - `data/` and `cache/` are host paths mounted **read-only** by both the cache process and live worker. The seven-day derived-cache policy is in source. Its effect depends on the deployed cache image, and physical pruning requires a separately installed and enabled timer. Never assume a Git push starts pruning. See [cache lifecycle setup](VPS_DEPLOYMENT.md#seven-day-derived-cache-retention).
 
+For changes to the Python package, compare the affected Git blobs with the files in both running containers. Get the expected blob with `git rev-parse "$revision:epigenome_lens/$file"`. Read the deployed blob with `docker cp "$container_id:/app/epigenome_lens/$file" - | tar -xOf - "$file" | git hash-object --stdin` in a shell with `pipefail` enabled. Check for mounts over the package and confirm the container ID, image ID, and start time before and after the reads. Inspect the image's OCI revision separately from the BYOK container's bundle label and compare the running worker image ID with the bundle's `image.id`.
+
 ## 3. Deploy by layer, verify before opening live
 
 | Change | Deploy action | Proof before marking done |

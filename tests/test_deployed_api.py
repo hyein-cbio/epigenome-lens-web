@@ -16,11 +16,20 @@ WWW_URL = os.environ.get("LENS_TEST_WWW_URL")
 CACHE_ORIGIN = os.environ.get("LENS_TEST_CACHE_ORIGIN")
 MISS_QUERY = os.environ.get("LENS_TEST_MISS_QUERY")
 BYOK = os.environ.get("LENS_TEST_BYOK")
+BYOK_FLAG = os.environ.get("LENS_TEST_BYOK_FLAG")
 LIVE_CONDITIONS = os.environ.get("LENS_TEST_LIVE_CONDITIONS", "").split()
 ALIAS = os.environ.get("LENS_TEST_BYOK_ALIAS")
 PRIVATE_ORIGIN = os.environ.get("LENS_TEST_BYOK_ORIGIN")
 RATE_LIMIT = os.environ.get("LENS_TEST_EDGE_RATE_LIMIT") == "1"
 CACHE_HIT_STATUSES = {"HIT", "STALE", "UPDATING", "REVALIDATED"}
+
+
+def expected_live_post_status(flag_on_status):
+    # A closed worker can sit behind an enabled Vercel gateway.
+    flag = BYOK_FLAG if BYOK_FLAG is not None else ("on" if BYOK == "ready" else "off")
+    if flag not in {"on", "off"} or (BYOK == "ready" and flag == "off"):
+        raise ValueError("Use LENS_TEST_BYOK_FLAG=on or off; ready requires on")
+    return flag_on_status if flag == "on" else 503
 
 
 def assert_uncached_json(test, response, expected=200):
@@ -176,11 +185,11 @@ class DeployedByokTest(unittest.TestCase):
         self.assert_public_error(request(BASE, "GET", "/api/byok/live"), 405)
 
     def test_live_post_without_key_is_refused(self):
-        status = 401 if BYOK == "ready" else 503
+        status = expected_live_post_status(401)
         self.assert_public_error(post_json(BASE, "/api/byok/live", {}, origin=BASE.rstrip("/")), status)
 
     def test_cross_origin_post_is_refused_before_querying(self):
-        status = 400 if BYOK == "ready" else 503
+        status = expected_live_post_status(400)
         self.assert_public_error(post_json(BASE, "/api/byok/live", {}, origin="https://untrusted.invalid"), status)
 
     @unittest.skipUnless(ALIAS, "set LENS_TEST_BYOK_ALIAS for the cache-only frontend alias")
@@ -210,7 +219,7 @@ class DeployedByokTest(unittest.TestCase):
                      "explicitly opt in to the short keyless production edge-limit probe")
 class DeployedEdgeLimitTest(unittest.TestCase):
     def test_live_rate_limit_does_not_block_cache(self):
-        unthrottled = 401 if BYOK == "ready" else 503
+        unthrottled = expected_live_post_status(401)
         for _ in range(8):
             response = post_json(BASE, "/api/byok/live", {}, origin=BASE)
             if response[0] == 429:

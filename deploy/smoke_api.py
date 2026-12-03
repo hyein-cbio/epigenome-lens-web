@@ -5,7 +5,15 @@ import argparse
 import json
 import sys
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, request, response, code, message, headers, new_url):
+        return None
+
+
+opener = build_opener(NoRedirect())
 
 
 def get_json(base, path, *, body=None, origin=None):
@@ -17,8 +25,8 @@ def get_json(base, path, *, body=None, origin=None):
         body = json.dumps(body).encode("utf-8")
     request = Request(base.rstrip("/") + path, data=body, headers=headers)
     try:
-        with urlopen(request, timeout=15) as response:
-            if response.status != 200 or response.url != request.full_url:
+        with opener.open(request, timeout=15) as response:
+            if response.status != 200:
                 raise ValueError(f"{path}: expected HTTP 200 without redirects")
             if response.headers.get_content_type() != "application/json":
                 raise ValueError(f"{path}: expected JSON response")
