@@ -27,6 +27,7 @@ inputs=(
   deploy/byok_ops/public-beta.sh
   deploy/byok_ops/verify-public.py
   deploy/byok_ops/health-check.sh
+  deploy/byok_ops/slack-alert.py
 )
 if [[ -e $target || -L $target ]]; then
   test -d "$target" && test ! -L "$target"

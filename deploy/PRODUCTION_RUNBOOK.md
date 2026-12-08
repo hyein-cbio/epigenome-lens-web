@@ -91,7 +91,7 @@ journalctl --user -u epigenome-lens-byok-worker.service --since '1 hour ago' --n
   | awk '/BYOK public: HTTP [1-5][0-9][0-9]$/ {n[$NF]++} END {for (s in n) print s, n[s]}'
 ```
 
-Use safe status counts, timings, and Cloudflare Ray IDs when diagnosing. The worker counters cover only requests that reach the worker; look at Vercel **Firewall** for edge throttles. Never enable request/response dumps, credential header tracing, or body capture. The health timer checks readiness and the independent cache every five minutes while standing live service is active. Two failed checks remove the unchanged standing gate; the timer never reopens it.
+Use safe status counts, timings, and Cloudflare Ray IDs when diagnosing. The worker counters cover only requests that reach the worker; look at Vercel **Firewall** for edge throttles. Never enable request/response dumps, credential header tracing, or body capture. The health timer checks readiness and the independent cache every five minutes while standing live service is active. Two failed checks remove the unchanged standing gate; the timer never reopens it. The health log records the failed step, HTTP status when available, and a fixed failure label. When [Slack DM is configured](BYOK_RELEASE.md#update-health-diagnostics-and-slack-dm-without-restarting-the-worker), the VPS attempts a single operator notification after it removes the gate.
 
 | Symptom | Triage |
 | --- | --- |

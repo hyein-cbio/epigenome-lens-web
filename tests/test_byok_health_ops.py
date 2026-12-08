@@ -30,7 +30,23 @@ if scenario == 'replaced' and trace.read_text().splitlines().count('ready') == 1
     replica = state / 'control/PUBLIC_ENABLED.next'
     replica.write_text('enabled-v1\\n')
     replica.replace(state / 'control/PUBLIC_ENABLED')
+print('unsafe upstream details', file=sys.stderr)
+print('BYOK_PROBE_FAILED step=preflight http=502 reason=service_auth', file=sys.stderr)
 sys.exit(1)
+"""
+
+ALERT = """\\
+import fcntl
+import os
+from pathlib import Path
+import sys
+
+state = Path(os.environ['EPIGENOME_LENS_BYOK_STATE'])
+assert not (state / 'control/PUBLIC_ENABLED').exists()
+with (state / 'control.lock').open('r') as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with (state / 'trace').open('a') as trace:
+        trace.write('alert ' + ' '.join(sys.argv[1:]) + '\\n')
 """
 
 
@@ -51,6 +67,16 @@ class ByokHealthOpsTest(unittest.TestCase):
         verifier.write_text(VERIFIER)
         (self.runtime / "SHA256SUMS").write_text(sha256(verifier.read_bytes()).hexdigest() + "  verify-public.py\n")
         self.marker.write_text("enabled-v1\n")
+
+    def install_alert(self):
+        (self.state / "slack-alerts").mkdir()
+        tools = self.state / "health-tools"
+        tools.mkdir()
+        (tools / "verify-public.py").write_text(VERIFIER)
+        (tools / "slack-alert.py").write_text(ALERT)
+        (tools / "SHA256SUMS").write_text("".join(
+            f"{sha256(item.read_bytes()).hexdigest()}  {item.name}\n" for item in tools.glob("*.py")
+        ))
 
     def run_check(self):
         # Use a shell function, not an executable stub on a possibly noexec /tmp.
@@ -87,8 +113,26 @@ class ByokHealthOpsTest(unittest.TestCase):
         self.assertFalse(self.marker.exists())
         self.assertEqual(sentinel.read_text(), "unrelated lease fixture")
 
+    def test_only_one_alert_after_gate_removal_with_safe_diagnostic(self):
+        self.configure("failed")
+        self.install_alert()
+        result = self.run_check()
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.trace(), ["ready", "ready", "alert auto-close step=preflight http=502 reason=service_auth", "closed"])
+        self.assertIn("step=preflight http=502 reason=service_auth", result.stderr)
+        self.assertNotIn("unsafe upstream details", result.stderr)
+        self.assertEqual(self.run_check().returncode, 0)
+        self.assertEqual(len(self.trace()), 4)
+
+    def test_no_alert_on_transient_failure(self):
+        self.configure("transient")
+        self.install_alert()
+        self.assertEqual(self.run_check().returncode, 0)
+        self.assertEqual(self.trace(), ["ready", "ready"])
+
     def test_does_not_close_an_operator_replacement(self):
         self.configure("replaced")
+        self.install_alert()
         inode = self.marker.stat().st_ino
         result = self.run_check()
         self.assertEqual(result.returncode, 0)
